@@ -1,0 +1,146 @@
+package com.translator.connector;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * PostgreSQL P1 discovery and non-executing EXPLAIN adapter.
+ * Rejects multi-statement inputs, EXPLAIN ANALYZE, and non-SELECT statements.
+ *
+ * @author navneet.prabhakar
+ */
+@Component
+public class PostgresReadOnlyConnector implements WarehouseConnector {
+
+    private static final Pattern FORBIDDEN_SQL_PATTERN = Pattern.compile(
+            "\\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|CALL|DO|EXECUTE)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private final JdbcClient jdbcClient;
+    private final PostgresWarehouseDialect dialect;
+
+    public PostgresReadOnlyConnector(JdbcClient jdbcClient, PostgresWarehouseDialect dialect) {
+        this.jdbcClient = jdbcClient;
+        this.dialect = dialect;
+    }
+
+    @Override
+    public WarehouseDialect dialect() {
+        return dialect;
+    }
+
+    @Override
+    public List<DiscoveredTable> introspectSchema(String schemaPattern) {
+        String effectivePattern = (schemaPattern == null || schemaPattern.isBlank()) ? "public" : schemaPattern;
+        List<ColumnRow> rows = jdbcClient.sql("""
+                SELECT
+                    t.table_schema,
+                    t.table_name,
+                    t.table_type,
+                    c.column_name,
+                    c.data_type,
+                    (c.is_nullable = 'YES') AS is_nullable,
+                    EXISTS (
+                        SELECT 1
+                        FROM information_schema.table_constraints tc
+                        JOIN information_schema.key_column_usage kcu
+                          ON tc.constraint_name = kcu.constraint_name
+                         AND tc.table_schema = kcu.table_schema
+                        WHERE tc.constraint_type = 'PRIMARY KEY'
+                          AND tc.table_schema = t.table_schema
+                          AND tc.table_name = t.table_name
+                          AND kcu.column_name = c.column_name
+                    ) AS is_pk
+                FROM information_schema.tables t
+                JOIN information_schema.columns c
+                  ON t.table_schema = c.table_schema
+                 AND t.table_name = c.table_name
+                WHERE t.table_schema LIKE ?
+                  AND t.table_schema NOT IN ('pg_catalog', 'information_schema')
+                ORDER BY t.table_schema, t.table_name, c.ordinal_position
+                """)
+                .param(effectivePattern)
+                .query((rs, rowNum) -> new ColumnRow(
+                        rs.getString("table_schema"),
+                        rs.getString("table_name"),
+                        rs.getString("table_type"),
+                        rs.getString("column_name"),
+                        rs.getString("data_type"),
+                        rs.getBoolean("is_nullable"),
+                        rs.getBoolean("is_pk")
+                ))
+                .list();
+
+        Map<String, TableAcc> grouped = new LinkedHashMap<>();
+        for (ColumnRow row : rows) {
+            String key = row.schema() + "." + row.tableName();
+            TableAcc acc = grouped.computeIfAbsent(key, ignored ->
+                    new TableAcc(row.schema(), row.tableName(), row.tableType(), new ArrayList<>()));
+            acc.columns().add(new DiscoveredColumn(row.columnName(), row.dataType(), row.nullable(), row.primaryKey()));
+        }
+        return grouped.values().stream()
+                .map(acc -> new DiscoveredTable(acc.schema(), acc.tableName(), acc.tableType(), List.copyOf(acc.columns())))
+                .toList();
+    }
+
+    @Override
+    public ExplainResult dryRunExplain(String selectSql) {
+        String normalized = validateSelectOnly(selectSql);
+        try {
+            String planJson = jdbcClient.sql("EXPLAIN (FORMAT JSON) " + normalized)
+                    .query(String.class)
+                    .single();
+            return new ExplainResult(true, planJson, null);
+        } catch (Exception ex) {
+            return new ExplainResult(false, null, ex.getMessage());
+        }
+    }
+
+    static String validateSelectOnly(String sql) {
+        if (sql == null || sql.isBlank()) {
+            throw new IllegalArgumentException("SQL must not be blank");
+        }
+        String trimmed = sql.trim();
+        if (trimmed.endsWith(";")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
+        }
+        if (trimmed.contains(";")) {
+            throw new IllegalArgumentException("Multi-statement SQL is not allowed");
+        }
+        String upper = trimmed.toUpperCase(Locale.ROOT);
+        if (!upper.startsWith("SELECT ") && !upper.startsWith("WITH ")) {
+            throw new IllegalArgumentException("Only SELECT or WITH queries are permitted for EXPLAIN");
+        }
+        if (FORBIDDEN_SQL_PATTERN.matcher(trimmed).find()) {
+            throw new IllegalArgumentException("Disallowed SQL keyword detected in EXPLAIN input");
+        }
+        return trimmed;
+    }
+
+    private record ColumnRow(
+            String schema,
+            String tableName,
+            String tableType,
+            String columnName,
+            String dataType,
+            boolean nullable,
+            boolean primaryKey
+    ) {
+    }
+
+    private record TableAcc(
+            String schema,
+            String tableName,
+            String tableType,
+            List<DiscoveredColumn> columns
+    ) {
+    }
+}
