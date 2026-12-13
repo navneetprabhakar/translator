@@ -231,7 +231,7 @@ Affected areas: connector discovery SPI, CatalogSyncService, relationship/annota
 
 - The provider foundation passed deterministic checks before drafting and embedding integration. V8 requires explicit task and provider flags, active versioned routes, supported endpoints and a tenant credential. Each call rechecks live authorization. A named fallback shares the remaining budget. SDK retries are disabled. Quota reservations bound concurrent requests and hourly tokens. Failed calls with unknown consumption are charged the conservative estimate.
 - [G3CatalogIntegrationTest](../src/test/java/com/translator/query/G3CatalogIntegrationTest.java) checks versioned fallback, tenant restrictions, revoked or retired routes, cancellation, concurrent limits, revocation during a call, usage and release. [G4KnowledgeIntegrationTest](../src/test/java/com/translator/query/G4KnowledgeIntegrationTest.java) covers HTTP discovery, mixed-case dotted identifiers, native EXPLAIN, ambiguous owners, composite key order, inference, draft isolation, document versions, principal grants, idempotent vector indexing, dimension rejection, profile changes, citations and explicit definition conflicts.
-- The clean Maven suite passed 68 tests with zero skips on Java 21.0.10 and PostgreSQL 17.12. Spring AI output conversion and application routing used deterministic transport fixtures. No live provider qualification is claimed. R5b and R6 remain open.
+- The clean Maven suite passed 68 tests with zero skips on Java 21.0.10 and PostgreSQL 17.12. Spring AI output conversion and application routing used deterministic transport fixtures. No live provider qualification is claimed. R5b and R6 were pending at this checkpoint.
 - Exact lookup covers the supported quoted identifier subset. Inference uses a singular entity suffix, compatible type and a single-column target primary key. Proposals remain private until explicitly submitted as logical drafts. Approval cannot substitute for primary-key coverage. Views remain discovery-only. AI explanations use reviewed logical metadata and human notes. Warehouse comments remain private to discovery.
 - V9 stores original text for new uploads and anchors references by version and chunk. The lexical and vector branches use reader grants. Context includes the authorized catalog dependencies and bounded retrieved references. Explicit contradictory term definitions trigger clarification. Arbitrary semantic contradiction detection and real-provider interpretation quality remain unqualified. See the [operator walkthrough](../README.md#enable-model-backed-features-explicitly).
 
@@ -241,13 +241,20 @@ Affected areas: NaturalLanguageQueryService, ChatModelRouter, AgentConfigCacheSe
 
 ### Implementation checklist
 
-- [ ] R5.1 Use one generation application service across simple NL, typed compilation and any enabled adapter; typed compilation skips only the model stage, not authorization or validation.
+- [x] R5.1 Use one generation application service across simple NL, typed compilation and any enabled adapter; typed compilation skips only the model stage, not authorization or validation.
 - [x] R5.2 Resolve explicit active provider/model/task routes, actual endpoints and scoped credentials. Remove arbitrary-first-model fallback and class-name-based selection as an authorization mechanism.
 - [x] R5.3 Validate explicit fallback route/version and intersect tenant/provider restrictions; invalid/missing/retired routes fail closed. Revalidate cached configurations under current policy.
-- [ ] R5.4 Use one bounded structured-intent flow; no mandatory orchestrator/planning/result-review chain for query-only output. Add at most one bounded intent repair without changing the original authorization or approved business meaning.
+- [x] R5.4 Use one bounded structured-intent flow; no mandatory orchestrator/planning/result-review chain for query-only output. Add at most one bounded intent repair without changing the original authorization or approved business meaning.
 - [x] R5.5 Enforce the shared 60-second generation deadline, at most two total intent-generation calls (initial plus retry, repair or approved fallback combined), concurrency/token budgets and bounded context. Repairs/fallbacks share the deadline and quota; do not reset budgets per attempt.
-- [ ] R5.6 Render status, SQL, parameters, citations and interpretation in server code. Optional explanations cannot change artifact facts or introduce verified numerical answers.
+- [x] R5.6 Render status, SQL, parameters, citations and interpretation in server code. Optional explanations cannot change artifact facts or introduce verified numerical answers.
 - [x] R5.7 Record request/route/model/prompt/context versions, latency and usage without secrets or unrestricted prompt payloads. Release reservations after failure/cancellation.
+
+### R5b implementation evidence, 13 December 2026
+
+- [G5GenerationIntegrationTest](../src/test/java/com/translator/query/G5GenerationIntegrationTest.java) exercises the HTTP endpoints against PostgreSQL. It compares typed and model-generated plans, checks the applied limit, validates fallback provenance and one persisted artifact, and rejects malformed, scope-bearing and unapproved proposals. It also checks revocation before fallback and delivery, shared timeouts and reservation release.
+- The clean Java 21 Maven suite passed 72 tests with zero skips, including four G5 PostgreSQL cases.
+- Repair is limited to unwrapping one JSON code fence. No model can revise a failed plan. The analytics adapter uses the common service and remains disabled by default.
+- **G5 remains open for release.** [LiveProviderQualificationIT](../src/test/java/com/translator/query/LiveProviderQualificationIT.java) requires explicit opt-in and authorized credentials for both providers. See the [release procedure](../README.md#opt-in-release-check). Deterministic results do not qualify a live provider.
 
 ### G5a provider foundation and G5 integrated acceptance
 

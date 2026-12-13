@@ -115,8 +115,6 @@ abstract class CatalogFixture {
                 .expiresAt(Instant.now().plusSeconds(600)).build();
         user = new JwtAuthenticationToken(jwt,List.of());
         ctx = resolver.fromJwt(jwt);
-        queries = new QueryGenerationService(repo,new PostgresQueryCompiler(dialect),new FeatureFlagService(jdbc,tx),
-                registry,jdbc,tx,JSON);
         configure((route,prompt,input,timeout) -> { throw new AssertionError("Unexpected model call"); });
     }
 
@@ -126,11 +124,13 @@ abstract class CatalogFixture {
         var rag=new HybridRagService(jdbc,tx,vectors);
         var resolver = new SecurityContextResolver(new PrincipalDirectory(jdbc,tx),ISSUER,"translator");
         var dialect=new PostgresWarehouseDialect();
+        queries = new QueryGenerationService(repo,new PostgresQueryCompiler(dialect),new FeatureFlagService(jdbc,tx),
+                registry,jdbc,tx,JSON,new NaturalLanguageQueryService(rag,gateway,JSON));
         mvc = MockMvcBuilders.standaloneSetup(
                 new GrantController(resolver,new AccessLedger(jdbc,tx),tx,jdbc,dialect),
                 new CatalogController(resolver,sync,repo,new DocumentIngestionService(jdbc,tx),rag),
                 new KnowledgeController(resolver,new CatalogSuggestions(registry,repo,gateway,JSON),vectors),
-                new QueryController(resolver,queries,new NaturalLanguageQueryService(rag,queries,gateway,JSON))).build();
+                new QueryController(resolver,queries)).build();
     }
 
     static ProviderPolicy policy() {
@@ -150,6 +150,19 @@ abstract class CatalogFixture {
         if (body!=null) request.contentType(MediaType.APPLICATION_JSON).content(JSON.writeValueAsBytes(body));
         var response = mvc.perform(request.principal(user)).andExpect(status().is(code)).andReturn().getResponse();
         return JSON.readTree(response.getContentAsByteArray());
+    }
+
+    static void publishOrders() throws Exception {
+        call(put(CONNECTION+"/grants/usr_1/DISCOVER"),Map.of("objects",List.of("public.sample_orders")),204);
+        call(put(CONNECTION+"/grants/usr_1/GENERATE"),Map.of("objects",List.of("orders")),204);
+        call(post(CONNECTION+"/sync"),null,200);
+        var direct=new RlsPolicySpec(RlsMode.DIRECT_COLUMN,"tenant_id",null,null,null);
+        approve("WORKSPACE_POLICY/default",new WorkspacePolicySpec("POSTGRES",true,10,100));
+        approve("DATA_SOURCE/orders",new DataSourceSpec("orders","orders","TABLE",
+                List.of(text("order_id",true),text("tenant_id",false),text("status",false)),direct,null,null,null));
+        var revision=call(post(BASE+"/catalog/publish?expectedVersion=0"),null,200).get("catalog").get("catalogRevision").asString();
+        call(put(CONNECTION+"/binding"),new CatalogSyncService.BindingRequest(0,revision,
+                Map.of("orders","public.sample_orders")),200);
     }
 
     static void approve(String path, Object spec) throws Exception {

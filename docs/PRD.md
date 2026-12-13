@@ -21,6 +21,8 @@ G3 lets stewards discover authorized PostgreSQL tables, draft logical sources wi
 
 G4 adds exact table, view and index lookup, reviewed relationship suggestions and draft column explanations. The workspace catalog remains the authority for fields, access and joins. Versioned business definitions provide context and citations. Search reports HYBRID or LEXICAL_ONLY. Unsupported meaning and detected conflicts require clarification. AI features are opt-in and require active tenant credentials.
 
+G5 requires the same authorization, compilation, optional inspection and final artifact for equivalent typed and natural-language requests. READY includes a server-generated plan interpretation and citations. It makes no claim about result values. A malformed answer cannot trigger a semantic rewrite. Both live chat providers require separate release evidence before enablement.
+
 ## 1 Product purpose and release boundary
 
 Build the originally requested multi-language query generator with default document-backed RAG, optional graph-backed context, auto-discovery and generated field descriptions. Apply the reference system's governance principles to this core. Metric/entity/record QA and T0–T3 RCA remain planned, separately enabled extensions; they are not prerequisites for generating a query. Models resolve intent against grounded knowledge; server code owns binding, authorization, supported transformations and validation. Numerical answers and RCA require the execution/evidence extension.

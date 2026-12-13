@@ -114,7 +114,7 @@ public class PlanningAgent {
         ));
 
         ExecutionOutcome outcome = queryExecutionAgent.execute(
-                ctx, connectionId, question, collectedHits, scopeId, inspectEngine, optionalDuckDb, hops
+                ctx, connectionId, question, scopeId, inspectEngine, optionalDuckDb, hops
         );
 
         return validateAndPackage(ctx, conversationId, connectionId, outcome, collectedHits, hops);

@@ -197,7 +197,7 @@ class P5AgentPostgresIntegrationTest {
                         appClient, scopedTx, new PostgresWarehouseDialect(), Set.of("localhost","127.0.0.1")),
                 appClient,
                 scopedTx,
-                MAPPER
+                MAPPER, org.mockito.Mockito.mock(com.translator.query.NaturalLanguageQueryService.class)
         );
         QueryArtifact artifact = qgs.generate(ten1, "offline_pg", new StructuredQueryIntent(
                 "src_orders", List.of(),

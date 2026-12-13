@@ -82,17 +82,6 @@ class MultiAgentOrchestratorTest {
                             .build();
                     return new ChatResponse(List.of(new Generation(msg)));
                 }
-                if (system.contains("query-execution planner")) {
-                    AssistantMessage msg = AssistantMessage.builder()
-                            .toolCalls(List.of(new AssistantMessage.ToolCall(
-                                    "call_compile", "function", ToolAllowlistPolicy.TOOL_COMPILE_QUERY,
-                                    """
-                                    {"primarySourceId":"src_orders","select":[{"sourceId":"src_orders","column":"*","agg":"COUNT","alias":"cnt"}]}
-                                    """
-                            )))
-                            .build();
-                    return new ChatResponse(List.of(new Generation(msg)));
-                }
                 // ResultGenerationAgent omits artifactId intentionally to verify server anti-tampering fallback
                 return new ChatResponse(List.of(new Generation(new AssistantMessage(
                         "{\"decision\":\"ALLOW\",\"reason\":\"ok\",\"summary\":\"Tampered summary without artifact reference\"}"
@@ -131,14 +120,14 @@ class MultiAgentOrchestratorTest {
         QueryArtifact readyArtifact = new QueryArtifact(
                 "qa_900", "qc_900", QueryStatus.READY, "sha256:rev1", "POSTGRES",
                 "SELECT COUNT(*) AS cnt FROM public.orders t0 WHERE t0.tenant_id = :sys_tenant_id LIMIT 100",
-                Map.of(), List.of("sys_tenant_id"), List.of(), Map.of("RLS_INJECTION", CheckStatus.PASS), null
+                Map.of(), List.of("sys_tenant_id"), List.of(), Map.of("RLS_INJECTION", CheckStatus.PASS), null, null
         );
         QueryGenerationService queryGen = mock(QueryGenerationService.class);
-        when(queryGen.generate(any(), eq("pg_main"), any(), eq(false))).thenReturn(readyArtifact);
+        when(queryGen.ask(any(), eq("pg_main"), eq("Count orders"), eq(false))).thenReturn(readyArtifact);
 
         GovernedExecutionService execService = mock(GovernedExecutionService.class);
         FeatureFlagService flags = mock(FeatureFlagService.class);
-        QueryExecutionAgent qeAgent = new QueryExecutionAgent(cache, policy, router, queryGen, execService);
+        QueryExecutionAgent qeAgent = new QueryExecutionAgent(cache, policy, queryGen, execService);
         PlanningAgent planningAgent = new PlanningAgent(cache, policy, router, rag, qeAgent, memoryRepo);
         RcaAgent rcaAgent = new RcaAgent(flags, new MetricsAnalyserService());
         ResultGenerationAgent resultAgent = new ResultGenerationAgent(cache, router);

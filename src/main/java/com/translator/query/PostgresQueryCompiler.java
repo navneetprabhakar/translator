@@ -368,9 +368,10 @@ public class PostgresQueryCompiler {
                 .map(PostgresPlan.Expression::render).toList();
 
         List<String> sourceIds = List.copyOf(required);
-        List<Citation> citations = sourceIds.stream()
-                .map(id -> new Citation("DATA_SOURCE", id))
-                .toList();
+        var relationships = resolvedJoins.stream().map(edge -> edge.rel().proposalId()).toList();
+        var citations = new ArrayList<Citation>();
+        sourceIds.forEach(id -> citations.add(new Citation("DATA_SOURCE", id)));
+        relationships.forEach(id -> citations.add(new Citation("RELATIONSHIP", id)));
 
         QueryContract contract = new QueryContract(
                 contractId,
@@ -395,9 +396,12 @@ public class PostgresQueryCompiler {
                 plan.render(),
                 predicates.user(),
                 List.copyOf(predicates.reserved().keySet()),
-                citations,
+                List.copyOf(citations),
                 Map.copyOf(checks),
-                null
+                null,
+                new QueryContractModels.Interpretation(plan.root().sourceId(), relationships, plan.projections(),
+                        plan.filters().stream().map(PostgresPlan.Expression::render).toList(),
+                        plan.groups(), plan.ordering(), plan.limit())
         );
 
         return new CompilationOutcome(contract, artifact, predicates.reserved());
@@ -437,7 +441,7 @@ public class PostgresQueryCompiler {
             );
             QueryArtifact artifact = new QueryArtifact(
                     artifactId, contractId, status, rev, "POSTGRES", null,
-                    Map.of(), List.of(), List.of(), Map.copyOf(checks), reason
+                    Map.of(), List.of(), List.of(), Map.copyOf(checks), reason, null
             );
             return new CompilationOutcome(contract, artifact, Map.of());
         }

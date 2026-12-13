@@ -13,7 +13,7 @@ import java.time.Duration;
  * @author navneet.prabhakar
  */
 @Component
-final class SpringTransport implements ProviderGateway.Transport {
+public final class SpringTransport implements ProviderGateway.Transport {
     public ProviderGateway.Reply call(ProviderPolicy.Route route, Prompt prompt, String input, Duration timeout) {
         String key=System.getenv(route.credential().substring(4));
         if (key==null || key.isBlank()) throw ProviderPolicy.denied();

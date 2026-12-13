@@ -128,6 +128,9 @@ public final class QueryContractModels {
     ) {
     }
 
+    public record Interpretation(String primarySourceId, List<String> relationships, List<String> projections,
+                                 List<String> filters, List<String> groups, List<String> ordering, int limit) {}
+
     public record QueryArtifact(
             String artifactId,
             String contractId,
@@ -139,7 +142,8 @@ public final class QueryContractModels {
             List<String> reservedSecurityParameters,
             List<Citation> citations,
             Map<String, CheckStatus> checks,
-            String reason
+            String reason,
+            Interpretation interpretation
     ) {
         @com.fasterxml.jackson.annotation.JsonProperty(value = "schemaVersion", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
         public int schemaVersion() { return 2; }

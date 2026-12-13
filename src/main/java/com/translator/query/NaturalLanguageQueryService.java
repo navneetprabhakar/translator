@@ -10,7 +10,12 @@ import com.translator.rag.HybridRagService.RetrievedHit;
 import com.translator.state.security.RequestSecurityContext;
 import org.springframework.ai.converter.BeanOutputConverter;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -20,9 +25,9 @@ import java.util.regex.Pattern;
  * @author navneet.prabhakar
  */
 @Service
-public record NaturalLanguageQueryService(HybridRagService rag, QueryGenerationService generation,
+public record NaturalLanguageQueryService(HybridRagService rag,
                                           ProviderGateway gateway, ObjectMapper mapper) {
-    private static final String VERSION="intent-v2";
+    private static final String VERSION="intent-v3";
     private static final Pattern DEFINITION=Pattern.compile(
             "(?im)^\\s*([\\p{L}\\p{N}_ -]{1,80}?)\\s*(?:=|:| means | is defined as )\\s*([^\\r\\n]+)");
     private static final String RULES="""
@@ -35,9 +40,20 @@ public record NaturalLanguageQueryService(HybridRagService rag, QueryGenerationS
     private record Column(String name,String type,AccessPolicy access,String label) {}
     private record Join(String id,String left,String right,String type,Cardinality grain,List<JoinKey> keys) {}
 
-    public QueryArtifact ask(RequestSecurityContext ctx,String connection,String question,boolean inspect) {
-        long deadline=ProviderGateway.deadline();
-        var pin=generation.pin(ctx,connection,inspect);
+    private static final ObjectReader INTENT = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(tools.jackson.databind.cfg.EnumFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .build().readerFor(StructuredQueryIntent.class);
+
+    record Resolution(StructuredQueryIntent intent, Map<String,Object> manifest, List<Citation> citations,
+                      Runnable recheck) {}
+
+    Resolution resolve(RequestSecurityContext ctx, String question, QueryGenerationService.Pin pin,
+                       Runnable checkBinding) {
+        long deadline=pin.deadline();
         var catalog=pin.catalog();
         var ids=pin.binding().mappings().keySet();
         var sources=new TreeMap<String,List<Column>>();
@@ -67,27 +83,35 @@ public record NaturalLanguageQueryService(HybridRagService rag, QueryGenerationS
         manifest.put("contextHash",ContentHash.sha256Hex(input));
         manifest.put("promptVersion",VERSION);
 
+        Runnable guard=() -> {
+            checkBinding.run();
+            rag.recheck(ctx,hits);
+            if (System.nanoTime()>=deadline) throw new ProviderGateway.Unavailable();
+        };
         StructuredQueryIntent intent=null;
         var converter=new BeanOutputConverter<>(StructuredQueryIntent.class);
         String system=RULES+converter.getFormat();
         if (!sources.isEmpty() && !conflict(hits)
                 && (system+input).getBytes(StandardCharsets.UTF_8).length<32000) {
-            generation.recheck(ctx,connection,pin);
-            rag.recheck(ctx,hits);
-            var response=gateway.chat(ctx,Task.INTENT,VERSION,system,input,deadline);
+            var response=gateway.chat(ctx,Task.INTENT,VERSION,system,input,deadline,guard);
             manifest.put("route",response.route().toString());
             manifest.put("model",response.route().model());
+            manifest.put("provider",response.route().provider());
+            String json=response.text()==null ? "" : response.text().strip();
+            // One local envelope repair. Never ask a model to rewrite a rejected plan.
+            if (json.startsWith("```json\n") && json.endsWith("\n```") && json.length()>=12) {
+                json=json.substring(8,json.length()-4);
+                manifest.put("repair","JSON_FENCE");
+            }
             try {
-                var candidate=mapper.readValue(response.text(),StructuredQueryIntent.class);
+                StructuredQueryIntent candidate=INTENT.readValue(json);
                 if (candidate!=null && candidate.primarySourceId()!=null && sources.containsKey(candidate.primarySourceId())
                         && joins.stream().map(Join::id).toList().containsAll(candidate.joinProposalIds())) intent=candidate;
             } catch (tools.jackson.core.JacksonException | IllegalArgumentException invalidIntent) {
                 // Malformed model output is never returned or interpreted as SQL.
             }
         }
-        rag.recheck(ctx,hits);
-        if (System.nanoTime()>=deadline) throw new ProviderGateway.Unavailable();
-        return generation.generate(ctx,connection,intent,inspect,pin,manifest,citations);
+        return new Resolution(intent,manifest,citations,guard);
     }
 
     private static boolean conflict(List<RetrievedHit> hits) {

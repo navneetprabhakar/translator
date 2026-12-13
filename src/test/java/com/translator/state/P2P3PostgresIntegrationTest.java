@@ -388,7 +388,7 @@ class P2P3PostgresIntegrationTest {
                 registry,
                 appClient,
                 scopedTx,
-                MAPPER
+                MAPPER, org.mockito.Mockito.mock(com.translator.query.NaturalLanguageQueryService.class)
         );
         var intent = new StructuredQueryIntent("src_public_sample_orders", List.of(), List.of(
                 new SelectItem(null, "status", AggregateOp.NONE, "status"),

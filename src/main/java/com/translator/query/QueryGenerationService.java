@@ -1,6 +1,8 @@
 package com.translator.query;
 
 import com.translator.ContentHash;
+import com.translator.provider.ProviderGateway;
+import com.translator.query.NaturalLanguageQueryService.Resolution;
 import com.translator.connector.DestinationConnectionRegistry.Binding;
 import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.WarehouseConnector.ExplainResult;
@@ -45,6 +47,7 @@ public class QueryGenerationService {
     private final JdbcClient jdbcClient;
     private final ScopedTransactionExecutor tx;
     private final ObjectMapper objectMapper;
+    private final NaturalLanguageQueryService language;
 
     public QueryGenerationService(
             CatalogAuthoringRepository catalogRepo,
@@ -53,7 +56,7 @@ public class QueryGenerationService {
             DestinationConnectionRegistry destinationRegistry,
             JdbcClient jdbcClient,
             ScopedTransactionExecutor tx,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper, NaturalLanguageQueryService language
     ) {
         this.catalogRepo = catalogRepo;
         this.compiler = compiler;
@@ -62,11 +65,13 @@ public class QueryGenerationService {
         this.jdbcClient = jdbcClient;
         this.tx = tx;
         this.objectMapper = objectMapper;
+        this.language = language;
     }
 
-    record Pin(CompiledCatalog catalog, Binding binding, boolean inspect) {}
+    record Pin(CompiledCatalog catalog, Binding binding, boolean inspect, long deadline) {}
 
     Pin pin(RequestSecurityContext context, String connectionId, boolean inspectEngine) {
+        long deadline = ProviderGateway.deadline();
         boolean inspect = inspectEngine && featureFlags.isFeatureEnabled(context, "query.engine_inspection");
         var binding = destinationRegistry.authorize(context, connectionId, inspect);
         var catalog = catalogRepo.loadActiveSnapshot(context.workspaceId())
@@ -74,7 +79,7 @@ public class QueryGenerationService {
                 .filter(snapshot -> snapshot.relationships().stream().allMatch(r ->
                         com.translator.onboarding.CatalogRules.verifiedGrain(r,snapshot.sources())))
                 .orElseThrow(() -> new AccessDeniedException("Catalog unavailable"));
-        return new Pin(catalog,binding,inspect);
+        return new Pin(catalog,binding,inspect,deadline);
     }
 
     public QueryArtifact generate(RequestSecurityContext context, String connectionId,
@@ -82,18 +87,33 @@ public class QueryGenerationService {
         return generate(context,connectionId,intent,inspectEngine,pin(context,connectionId,inspectEngine));
     }
 
-    void recheck(RequestSecurityContext context, String connection, Pin pin) {
+    QueryArtifact generate(RequestSecurityContext context, String connectionId, StructuredQueryIntent intent,
+                           boolean inspectEngine, Pin pin) {
+        return compile(context,connectionId,inspectEngine,pin,
+                new Resolution(intent,Map.of(),List.of(),() -> recheck(context,connectionId,pin)));
+    }
+
+    public QueryArtifact ask(RequestSecurityContext context, String connectionId, String question, boolean inspectEngine) {
+        var pin = pin(context,connectionId,inspectEngine);
+        var resolution = language.resolve(context,question,pin,() -> recheck(context,connectionId,pin));
+        return compile(context,connectionId,inspectEngine,pin,resolution);
+    }
+
+    private void recheck(RequestSecurityContext context, String connection, Pin pin) {
         if (!pin.binding().equals(destinationRegistry.authorize(context,connection,pin.inspect())))
             throw new AccessDeniedException("Catalog access changed");
+        checkDeadline(pin.deadline());
     }
 
-    QueryArtifact generate(RequestSecurityContext context, String connectionId,
-                           StructuredQueryIntent intent, boolean inspectEngine, Pin pin) {
-        return generate(context,connectionId,intent,inspectEngine,pin,Map.of(),List.of());
+    private static void checkDeadline(long deadline) {
+        if (System.nanoTime()>=deadline) throw new ProviderGateway.Unavailable();
     }
 
-    QueryArtifact generate(RequestSecurityContext context,String connectionId,StructuredQueryIntent intent,
-                           boolean inspectEngine,Pin pin,Map<String,Object> manifest,List<Citation> citations) {
+    private QueryArtifact compile(RequestSecurityContext context, String connectionId, boolean inspectEngine,
+                                  Pin pin, Resolution resolution) {
+        var intent = resolution.intent();
+        var manifest = new LinkedHashMap<>(resolution.manifest());
+        resolution.recheck().run();
         String scopeId = "scp_" + UUID.randomUUID();
         var binding = pin.binding();
         var catalog = pin.catalog();
@@ -104,19 +124,19 @@ public class QueryGenerationService {
         }
         QueryArtifact finalArtifact = maybeInspectEngine(context, connectionId, outcome, inspectEngine, inspect, binding);
 
-        recheck(context,connectionId,pin);
+        resolution.recheck().run();
         if (!manifest.isEmpty()) {
             var a=finalArtifact;
             var refs=new java.util.LinkedHashSet<>(a.citations());
             if (a.status()==QueryStatus.READY) {
-                refs.addAll(citations);
-                for (String join:intent.joinProposalIds()) refs.add(new Citation("RELATIONSHIP",join));
+                refs.addAll(resolution.citations());
             }
             finalArtifact=new QueryArtifact(a.artifactId(),a.contractId(),a.status(),a.catalogRevision(),a.dialect(),
                     a.queryText(),a.userParameters(),a.reservedSecurityParameters(),List.copyOf(refs),a.checks(),
-                    intent==null ? "Clarify the question or review the available definitions" : a.reason());
+                    intent==null ? "Clarify the question or review the available definitions" : a.reason(),a.interpretation());
         }
-        persistContractAndArtifact(context, outcome.contract(), finalArtifact, binding,manifest);
+        if (finalArtifact.interpretation()!=null) manifest.put("interpretation",finalArtifact.interpretation());
+        persistContractAndArtifact(context, outcome.contract(), finalArtifact, binding,manifest,pin.deadline());
         return finalArtifact;
     }
 
@@ -152,11 +172,11 @@ public class QueryGenerationService {
                     ? QueryStatus.VALIDATION_FAILED : QueryStatus.INSPECTION_UNAVAILABLE;
             return new QueryArtifact(artifact.artifactId(), artifact.contractId(), status,
                     artifact.catalogRevision(), artifact.dialect(), null, Map.of(), List.of(), List.of(),
-                    Map.copyOf(checks), result.failureReason());
+                    Map.copyOf(checks), result.failureReason(), null);
         }
         return new QueryArtifact(artifact.artifactId(), artifact.contractId(), artifact.status(),
                 artifact.catalogRevision(), artifact.dialect(), artifact.queryText(), artifact.userParameters(),
-                artifact.reservedSecurityParameters(), artifact.citations(), Map.copyOf(checks), null);
+                artifact.reservedSecurityParameters(), artifact.citations(), Map.copyOf(checks), null, artifact.interpretation());
     }
 
     private String contextHash(RequestSecurityContext context) {
@@ -170,7 +190,7 @@ public class QueryGenerationService {
     private void persistContractAndArtifact(
             RequestSecurityContext context,
             QueryContract contract,
-            QueryArtifact artifact, Binding binding, Map<String,Object> manifest
+            QueryArtifact artifact, Binding binding, Map<String,Object> manifest, long deadline
     ) {
         String contractJson = objectMapper.writeValueAsString(artifact.status() == QueryStatus.READY
                 ? contract : Map.of("contractId", contract.contractId(), "scopeId", contract.scopeId()));
@@ -235,6 +255,7 @@ public class QueryGenerationService {
                     .param(artifact.reason())
                     .param(artifact.schemaVersion())
                     .update();
+            checkDeadline(deadline);
             return null;
         });
     }

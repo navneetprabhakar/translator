@@ -34,6 +34,11 @@ public record ProviderGateway(ProviderPolicy policy, Transport transport) {
     public Route embeddingRoute(RequestSecurityContext ctx) { return policy.resolve(ctx,Task.EMBEDDING,"EMBEDDING"); }
 
     public Answer chat(RequestSecurityContext ctx, Task task, String version, String system, String input, long deadline) {
+        return chat(ctx,task,version,system,input,deadline,() -> {});
+    }
+
+    public Answer chat(RequestSecurityContext ctx, Task task, String version, String system, String input,
+                       long deadline, Runnable beforeAttempt) {
         if (task!=Task.INTENT && task!=Task.DESCRIPTION) throw ProviderPolicy.denied();
         var route = policy.resolve(ctx,task,task.name());
         long end = Math.min(deadline, System.nanoTime()+TimeUnit.SECONDS.toNanos(route.seconds()));
@@ -47,6 +52,7 @@ public record ProviderGateway(ProviderPolicy policy, Transport transport) {
         }
         for (var current : alternate==null ? List.of(route) : List.of(route,alternate)) {
             if (current!=route) requireCurrent(ctx,task,route);
+            beforeAttempt.run();
             try {
                 var reply = invoke(ctx,task,current,prompt,null,version,end);
                 return new Answer(reply.chat().getResult().getOutput().getText(),current);

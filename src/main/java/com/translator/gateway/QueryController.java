@@ -1,6 +1,5 @@
 package com.translator.gateway;
 
-import com.translator.query.NaturalLanguageQueryService;
 import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.StructuredQueryIntent;
 import com.translator.query.QueryGenerationService;
@@ -28,16 +27,13 @@ public class QueryController {
 
     private final SecurityContextResolver contextResolver;
     private final QueryGenerationService queryGenerationService;
-    private final NaturalLanguageQueryService nlQueryService;
 
     public QueryController(
             SecurityContextResolver contextResolver,
-            QueryGenerationService queryGenerationService,
-            NaturalLanguageQueryService nlQueryService
+            QueryGenerationService queryGenerationService
     ) {
         this.contextResolver = contextResolver;
         this.queryGenerationService = queryGenerationService;
-        this.nlQueryService = nlQueryService;
     }
 
     @PostMapping("/compile")
@@ -62,7 +58,7 @@ public class QueryController {
             Authentication authentication
     ) {
         RequestSecurityContext ctx = requireWorkspaceAccess(authentication, workspaceId);
-        return nlQueryService.ask(
+        return queryGenerationService.ask(
                 ctx,
                 request.connectionId(),
                 request.question(),

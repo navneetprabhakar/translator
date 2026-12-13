@@ -145,7 +145,7 @@ class G4KnowledgeIntegrationTest extends CatalogFixture {
         assertThat(prompts.getLast()).contains("parent","PUBLIC","paid orders").doesNotContain("private.orders","sys_tenant_id");
         var manifest=admin.sql("SELECT context_manifest::text FROM query_contracts WHERE contract_id=?")
                 .param(artifact.get("contractId").asString()).query(String.class).single();
-        assertThat(manifest).contains("HYBRID","meaning@v1","parent","intent-v2").doesNotContain("paid orders");
+        assertThat(manifest).contains("HYBRID","meaning@v1","parent","intent-v3").doesNotContain("paid orders");
         admin.sql("UPDATE embedding_profiles SET version=2").update();
         assertThat(call(post(SEARCH),Map.of("query","settlement"),200).get("mode").asString()).isEqualTo("LEXICAL_ONLY");
         call(post(BASE+"/documents"),Map.of("documentId","conflict","title","Conflicting","mediaType","text/plain",

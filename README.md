@@ -11,7 +11,7 @@ Install JDK 21 and Maven, start Docker, and run these commands from the reposito
 ```bash
 mvn -version
 mvn -B -Dtest=PostgresQueryCompilerTest test
-mvn -B -Dtest=P2P3PostgresIntegrationTest,G3CatalogIntegrationTest,G4KnowledgeIntegrationTest test
+mvn -B -Dtest=P2P3PostgresIntegrationTest,G3CatalogIntegrationTest,G4KnowledgeIntegrationTest,G5GenerationIntegrationTest test
 ```
 
 The first suite exercises SQL generation without Docker. The second uses disposable PostgreSQL 17 with pgvector and provisions its own sample data. Check that **Skipped is zero**. The [integration fixture](src/test/java/com/translator/state/P2P3PostgresIntegrationTest.java) shows the required catalog approvals, grants, mappings, document ingestion and inspection.
@@ -23,7 +23,7 @@ The first suite exercises SQL generation without Docker. The second uses disposa
 | Sum customer credit once per customer after joining orders | Refuse the unsafe sum with `UNSUPPORTED` and no SQL. The compiler cannot infer a deduplication rule. |
 | Search for a private tenant definition | Only the owning tenant sees that document. |
 
-Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3, G2, G3, G4 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
+Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3, G2, G3, G4, G5 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
 
 ## Run the HTTP service locally
 
@@ -250,6 +250,22 @@ Treat the English question as an example. The model can return a different inter
 | `DENIED` or HTTP 403 | Check policy, grants, credentials and the latest binding with the administrator. |
 | `INSPECTION_UNAVAILABLE` | Check the inspection flag, timeout or destination availability. No SQL is returned. |
 | `VALIDATION_FAILED` | Review the inspection failure and destination schema before retrying. |
+
+### Reading the generated plan
+
+Both `/queries/compile` and `/queries/ask` return an `interpretation` on READY. For a request to count paid orders by status, check that the projections include `COUNT(*)`, the grouping includes status, and the filter placeholder maps to `paid` in `userParameters`. The limit reflects the catalog cap. The SQL also includes mandatory policies. Reserved parameter values stay on the server. No row count has been computed.
+
+Typed compilation makes zero model calls. Asking a question uses one intent call and at most one approved fallback on provider failure. The server can unwrap one JSON code fence locally. Invalid output requires clarification or fails policy checks. Correct the request explicitly to change its meaning.
+
+### Opt-in release check
+
+Run the following with Docker available and authorized provider keys supplied through the environment as `TRANSLATOR_AI_OPENAI` and `TRANSLATOR_AI_ANTHROPIC`. Set `TRANSLATOR_AI_OPENAI_MODEL` and `TRANSLATOR_AI_ANTHROPIC_MODEL` to the exact approved model IDs.
+
+```sh
+TRANSLATOR_QUALIFY_LIVE=true mvn -B -Dtest=LiveProviderQualificationIT test
+```
+
+This sends a synthetic orders question through each real Spring AI client, with fallback and embeddings disabled. Charges may apply. Require two passing cases with zero skips and retain the provider, model, route and prompt versions from the output. Repeat after changes to those settings. Ordinary `mvn test` excludes this check. Keep unqualified providers disabled.
 
 ## Troubleshooting
 
