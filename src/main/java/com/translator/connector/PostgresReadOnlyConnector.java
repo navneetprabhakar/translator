@@ -93,11 +93,20 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
 
     @Override
     public ExplainResult dryRunExplain(String selectSql) {
+        return dryRunExplain(selectSql, Map.of());
+    }
+
+    @Override
+    public ExplainResult dryRunExplain(String selectSql, Map<String, Object> namedParams) {
         String normalized = validateSelectOnly(selectSql);
         try {
-            String planJson = jdbcClient.sql("EXPLAIN (FORMAT JSON) " + normalized)
-                    .query(String.class)
-                    .single();
+            JdbcClient.StatementSpec spec = jdbcClient.sql("EXPLAIN (FORMAT JSON) " + normalized);
+            if (namedParams != null) {
+                for (Map.Entry<String, Object> entry : namedParams.entrySet()) {
+                    spec = spec.param(entry.getKey(), entry.getValue());
+                }
+            }
+            String planJson = spec.query(String.class).single();
             return new ExplainResult(true, planJson, null);
         } catch (Exception ex) {
             return new ExplainResult(false, null, ex.getMessage());

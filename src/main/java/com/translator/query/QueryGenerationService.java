@@ -1,5 +1,6 @@
 package com.translator.query;
 
+import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.WarehouseConnector;
 import com.translator.connector.WarehouseConnector.ExplainResult;
 import com.translator.onboarding.CatalogAuthoringRepository;
@@ -10,9 +11,11 @@ import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.QueryContract;
 import com.translator.query.QueryContractModels.QueryStatus;
 import com.translator.query.QueryContractModels.StructuredQueryIntent;
+import com.translator.query.QueryContractModels.TypedParam;
 import com.translator.state.repository.FeatureFlagService;
 import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.type.TypeReference;
@@ -35,16 +38,18 @@ public class QueryGenerationService {
     private final CatalogAuthoringRepository catalogRepo;
     private final PostgresQueryCompiler compiler;
     private final FeatureFlagService featureFlags;
-    private final WarehouseConnector postgresConnector;
+    private final DestinationConnectionRegistry destinationRegistry;
+    private final WarehouseConnector fallbackConnector;
     private final JdbcClient jdbcClient;
     private final ScopedTransactionExecutor tx;
     private final ObjectMapper objectMapper;
 
+    @Autowired
     public QueryGenerationService(
             CatalogAuthoringRepository catalogRepo,
             PostgresQueryCompiler compiler,
             FeatureFlagService featureFlags,
-            WarehouseConnector postgresConnector,
+            DestinationConnectionRegistry destinationRegistry,
             JdbcClient jdbcClient,
             ScopedTransactionExecutor tx,
             ObjectMapper objectMapper
@@ -52,7 +57,27 @@ public class QueryGenerationService {
         this.catalogRepo = catalogRepo;
         this.compiler = compiler;
         this.featureFlags = featureFlags;
-        this.postgresConnector = postgresConnector;
+        this.destinationRegistry = destinationRegistry;
+        this.fallbackConnector = null;
+        this.jdbcClient = jdbcClient;
+        this.tx = tx;
+        this.objectMapper = objectMapper;
+    }
+
+    public QueryGenerationService(
+            CatalogAuthoringRepository catalogRepo,
+            PostgresQueryCompiler compiler,
+            FeatureFlagService featureFlags,
+            WarehouseConnector directConnector,
+            JdbcClient jdbcClient,
+            ScopedTransactionExecutor tx,
+            ObjectMapper objectMapper
+    ) {
+        this.catalogRepo = catalogRepo;
+        this.compiler = compiler;
+        this.featureFlags = featureFlags;
+        this.destinationRegistry = null;
+        this.fallbackConnector = directConnector;
         this.jdbcClient = jdbcClient;
         this.tx = tx;
         this.objectMapper = objectMapper;
@@ -84,7 +109,7 @@ public class QueryGenerationService {
                 .orElse(Map.of()));
 
         CompilationOutcome outcome = compiler.compile(context, catalog, connectionId, scopeId, intent, customerOverrides);
-        QueryArtifact finalArtifact = maybeInspectEngine(context, outcome.artifact(), inspectEngine);
+        QueryArtifact finalArtifact = maybeInspectEngine(context, connectionId, outcome.artifact(), inspectEngine);
 
         persistContractAndArtifact(context, outcome.contract(), finalArtifact);
         return finalArtifact;
@@ -92,6 +117,7 @@ public class QueryGenerationService {
 
     private QueryArtifact maybeInspectEngine(
             RequestSecurityContext context,
+            String connectionId,
             QueryArtifact artifact,
             boolean inspectEngine
     ) {
@@ -109,13 +135,24 @@ public class QueryGenerationService {
             );
         }
 
-        // Substitute dummy typed literals for EXPLAIN only (non-executing).
-        String explainSql = artifact.queryText().replaceAll(":[A-Za-z_][A-Za-z0-9_]*", "NULL");
-        ExplainResult result = postgresConnector.dryRunExplain(explainSql);
+        WarehouseConnector connector = destinationRegistry != null
+                ? destinationRegistry.resolveForTenant(context, connectionId)
+                : fallbackConnector;
+
+        Map<String, Object> explainParams = new LinkedHashMap<>();
+        if (artifact.reservedSecurityParameters().contains("sys_tenant_id")) {
+            explainParams.put("sys_tenant_id", context.tenantId());
+        }
+        for (Map.Entry<String, TypedParam> entry : artifact.userParameters().entrySet()) {
+            explainParams.put(entry.getKey(), entry.getValue().value());
+        }
+
+        ExplainResult result = connector.dryRunExplain(artifact.queryText(), explainParams);
         Map<String, CheckStatus> checks = new LinkedHashMap<>(artifact.checks());
         checks.put("ENGINE_INSPECTION", result.valid() ? CheckStatus.PASS : CheckStatus.FAIL);
+        QueryStatus effectiveStatus = result.valid() ? QueryStatus.READY : QueryStatus.VALIDATION_FAILED;
         return new QueryArtifact(
-                artifact.artifactId(), artifact.contractId(), artifact.status(),
+                artifact.artifactId(), artifact.contractId(), effectiveStatus,
                 artifact.catalogRevision(), artifact.dialect(), artifact.queryText(),
                 artifact.userParameters(), artifact.reservedSecurityParameters(),
                 artifact.citations(), Map.copyOf(checks),

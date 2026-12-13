@@ -67,7 +67,7 @@ class PostgresQueryCompilerTest {
                 .contains("t0.\"tenant_id\" = :sys_tenant_id")
                 .contains("(is_deleted = FALSE)")
                 .contains("t0.\"created_at\" >= :p_1")
-                .contains("GROUP BY \"status\"")
+                .contains("GROUP BY t0.\"status\"")
                 .contains("ORDER BY \"total_sales\" DESC")
                 .endsWith("LIMIT 100");
         assertThat(artifact.checks()).containsEntry("RLS_INJECTION", CheckStatus.PASS)
@@ -149,7 +149,129 @@ class PostgresQueryCompilerTest {
         assertThat(safeArtifact.status()).isEqualTo(QueryStatus.READY);
         assertThat(safeArtifact.queryText())
                 .contains("FROM \"ten_104_schema\".\"custom_order_items\" t0")
-                .contains("IN (SELECT lk.\"order_id\" FROM \"analytics\".\"public\".\"orders\" lk WHERE lk.\"tenant_id\" = :sys_tenant_id)");
+                .contains("IN (SELECT lk.\"order_id\" FROM \"analytics\".\"public\".\"orders\" lk WHERE lk.\"tenant_id\" = :sys_tenant_id AND (is_deleted = FALSE))");
+    }
+
+    @Test
+    void enforcesLeftJoinOnPlacementReverseCardinalityAndGroupByCompleteness() {
+        CompiledCatalog catalog = sampleCatalog();
+
+        // 1. Reverse MANY_TO_ONE join (orders -> order_items is ONE_TO_MANY in reverse!) rejected on aggregate
+        StructuredQueryIntent reverseFanOut = new StructuredQueryIntent(
+                "src_orders",
+                List.of("rel_items_orders_many_to_one"),
+                List.of(new SelectItem("src_orders", "order_total", AggregateOp.SUM, "total_sales")),
+                List.of(), List.of(), List.of(), 10
+        );
+        QueryArtifact reverseArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", reverseFanOut, Map.of()).artifact();
+        assertThat(reverseArtifact.status()).isEqualTo(QueryStatus.UNSUPPORTED);
+        assertThat(reverseArtifact.checks()).containsEntry("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
+
+        // 2. Ungrouped non-aggregate column rejected
+        StructuredQueryIntent ungrouped = new StructuredQueryIntent(
+                "src_orders",
+                List.of(),
+                List.of(
+                        new SelectItem("src_orders", "status", AggregateOp.NONE, "status"),
+                        new SelectItem("src_orders", "order_total", AggregateOp.SUM, "total_sales")
+                ),
+                List.of(), List.of(), List.of(), 10
+        );
+        QueryArtifact ungroupedArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", ungrouped, Map.of()).artifact();
+        assertThat(ungroupedArtifact.status()).isEqualTo(QueryStatus.CLARIFICATION_REQUIRED);
+
+        // 3. LEFT JOIN attaches right-table RLS to ON clause, preserving unmatched left rows
+        CompiledCatalog leftCatalog = new CompiledCatalog(
+                catalog.workspaceId(), catalog.catalogRevision(), catalog.policy(), catalog.sources(),
+                List.of(new AcceptedRelationship("rel_ord_cust_left", "src_orders", "src_customers", "LEFT", "customer_id", "customer_id", Cardinality.MANY_TO_ONE))
+        );
+        StructuredQueryIntent leftJoin = new StructuredQueryIntent(
+                "src_orders",
+                List.of("rel_ord_cust_left"),
+                List.of(new SelectItem("src_orders", "order_id", AggregateOp.NONE, "order_id")),
+                List.of(), List.of(), List.of(), 10
+        );
+        QueryArtifact leftArtifact = compiler.compile(ctx(PiiTier.MASKED), leftCatalog, "pg_main", "scp_1", leftJoin, Map.of()).artifact();
+        assertThat(leftArtifact.status()).isEqualTo(QueryStatus.READY);
+        assertThat(leftArtifact.queryText())
+                .contains("LEFT JOIN \"analytics\".\"public\".\"customers\" t1 ON t0.\"customer_id\" = t1.\"customer_id\" AND t1.\"tenant_id\" = :sys_tenant_id")
+                .contains("WHERE t0.\"tenant_id\" = :sys_tenant_id AND (is_deleted = FALSE)");
+    }
+
+    @Test
+    void refusesRepeatedMeasuresEvenAlongReverseAndMultiHopPaths() {
+        var catalog = sampleCatalog();
+        for (var op : List.of(AggregateOp.SUM, AggregateOp.AVG, AggregateOp.COUNT)) {
+            var measure = new SelectItem("src_customers", "credit", op, "customer_metric");
+            var orders = new SelectItem("src_orders", "order_total", AggregateOp.SUM, "sales");
+            var mixed = compile(catalog, "src_orders", List.of("rel_customers_orders_1_to_many"), orders, measure);
+            assertThat(mixed.status()).isEqualTo(QueryStatus.UNSUPPORTED);
+            assertThat(mixed.reason()).contains("src_customers.credit", "rel_customers_orders_1_to_many");
+            assertThat(mixed.queryText()).isNull();
+            assertThat(mixed.checks()).containsEntry("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
+        }
+
+        var path = List.of("rel_items_orders_many_to_one", "rel_customers_orders_1_to_many");
+        var repeated = compile(catalog, "src_order_items", path,
+                new SelectItem("src_customers", "credit", AggregateOp.SUM, "credit_total"));
+        assertThat(repeated.status()).isEqualTo(QueryStatus.UNSUPPORTED);
+        var safe = compile(catalog, "src_order_items", path,
+                new SelectItem(null, "*", AggregateOp.COUNT, "line_count"),
+                new SelectItem("src_customers", "credit", AggregateOp.MAX, "max_credit"));
+        assertThat(safe.status()).isEqualTo(QueryStatus.READY);
+    }
+
+    @Test
+    void propagatesRepetitionThroughOneToOneEdgesOnlyWhenParentRepeats() {
+        var base = sampleCatalog();
+        var customers = new AcceptedRelationship("customers", "src_orders", "src_customers",
+                "INNER", "customer_id", "customer_id", Cardinality.ONE_TO_ONE);
+        var catalog = new CompiledCatalog(base.workspaceId(), base.catalogRevision(), base.policy(),
+                base.sources(), List.of(base.relationships().get(1), customers));
+        var credit = new SelectItem("src_customers", "credit", AggregateOp.SUM, "credit_total");
+        assertThat(compile(catalog, "src_order_items", List.of("rel_items_orders_many_to_one", "customers"),
+                credit).status()).isEqualTo(QueryStatus.UNSUPPORTED);
+        assertThat(compile(catalog, "src_orders", List.of("customers"), credit).status()).isEqualTo(QueryStatus.READY);
+    }
+
+    @Test
+    void rejectsAmbiguousOutputsAndInvalidGroupingBeforeRendering() {
+        var status = new SelectItem(null, "status", AggregateOp.NONE, "label");
+        var total = new SelectItem(null, "order_total", AggregateOp.SUM, "sales");
+        var catalog = sampleCatalog();
+        assertThat(compile(catalog, "src_orders", List.of(), total, total).status())
+                .isEqualTo(QueryStatus.CLARIFICATION_REQUIRED);
+        for (String alias : List.of("bad alias", "a".repeat(64))) {
+            var invalid = new SelectItem(null, "status", AggregateOp.NONE, alias);
+            assertThat(compile(catalog, "src_orders", List.of(), invalid).status())
+                    .isEqualTo(QueryStatus.CLARIFICATION_REQUIRED);
+        }
+        for (var intent : List.of(
+                new StructuredQueryIntent("src_orders", List.of(), List.of(total),
+                        List.of(), List.of("sales"), List.of(), 10),
+                new StructuredQueryIntent("src_orders", List.of(), List.of(status),
+                        List.of(), List.of("customer_id"), List.of(), 10),
+                new StructuredQueryIntent("src_orders", List.of(), List.of(total),
+                        List.of(), List.of(), List.of(new OrderItem("status", SortDirection.ASC)), 10))) {
+            var result = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scope", intent, Map.of()).artifact();
+            assertThat(result.status()).isEqualTo(QueryStatus.CLARIFICATION_REQUIRED);
+            assertThat(result.checks()).containsEntry("GRAIN_SAFETY", CheckStatus.FAIL);
+            assertThat(result.queryText()).isNull();
+        }
+    }
+
+    @Test
+    void groupsAndOrdersByTheMaskedProjectionEvenWhenUsingItsOriginalName() {
+        var intent = new StructuredQueryIntent("src_orders", List.of(),
+                List.of(new SelectItem(null, "customer_email", AggregateOp.NONE, "buyer")),
+                List.of(), List.of("buyer"), List.of(new OrderItem("customer_email", SortDirection.ASC)), 10);
+        var result = compiler.compile(ctx(PiiTier.MASKED), sampleCatalog(), "pg_main", "scope", intent, Map.of()).artifact();
+        assertThat(result.queryText()).contains("GROUP BY encode(sha256(").contains("ORDER BY encode(sha256(");
+    }
+
+    private QueryArtifact compile(CompiledCatalog catalog, String primary, List<String> joins, SelectItem... items) {
+        var intent = new StructuredQueryIntent(primary, joins, List.of(items), List.of(), List.of(), List.of(), 10);
+        return compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", intent, Map.of()).artifact();
     }
 
     private static RequestSecurityContext ctx(PiiTier tier) {
@@ -180,6 +302,7 @@ class PostgresQueryCompilerTest {
                 List.of(
                         new FieldSpec("customer_id", "text", "STRING", false, true, AccessPolicy.PUBLIC, "customer_id"),
                         new FieldSpec("tenant_id", "text", "STRING", false, false, AccessPolicy.FILTER_ONLY, "tenant_id"),
+                        new FieldSpec("credit", "numeric", "NUMBER", false, false, AccessPolicy.PUBLIC, "credit"),
                         new FieldSpec("region", "text", "STRING", false, false, AccessPolicy.PUBLIC, "region")
                 ),
                 new RlsPolicySpec(RlsMode.DIRECT_COLUMN, "tenant_id", null, null, null),

@@ -1,15 +1,20 @@
 # Governed Analytical Query and RCA Platform Architecture
 
-Version: 2.1  
-Date: 2 December 2026  
-Status: Reviewed generator-first baseline with reference extensions; production hosting deferred  
+Version: 2.1.1
+
+Date: 7 December 2026
+
+Status: PostgreSQL remediation baseline; production hosting deferred
+
 Companions: [Product requirements](PRD.md) | [Java Component Blueprint](JAVA_COMPONENT_BLUEPRINT.md)  
 Primary reference: [Generalized system specification](/Users/navneetprabhakar/Downloads/GENERIC_SYSTEM_SPECIFICATION.md)  
 Reference SHA-256: `5b4120367d26800fe07764051c04c3b1f91a8ea899774e209cee2947c26490db`
 
+Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
+
 ## 1 Decision summary
 
-Adopt the reference's document-first compiled catalog, two-axis isolation, governed FetchContracts, reference-only evidence transport, agent boundaries and deterministic T0–T3 RCA. Retain Java 21, Spring Boot/Web MVC, Spring AI, Maven, JDBC/JdbcClient, Flyway and PostgreSQL 18 with pgvector. Use stable compatible BOMs; exact versions remain qualification work. OpenAI/Anthropic, local OIDC/Keycloak, tenant-owned credentials, local Compose and API-first delivery remain accepted defaults.
+Adopt the reference's document-first compiled catalog, two-axis isolation, governed FetchContracts, reference-only evidence transport, agent boundaries and deterministic T0–T3 RCA. Retain Java 21, Spring Boot/Web MVC, Spring AI, Maven, JDBC/JdbcClient, Flyway and PostgreSQL with pgvector (PG17 is the current remediation qualification baseline; PG18 and broader PG16+ compatibility require separate qualification). The current repository pins Spring Boot 4.2.0 and Spring AI 2.1.0; retain those pins and qualify their required behaviors during remediation. OpenAI/Anthropic, local OIDC/Keycloak, tenant-owned credentials, local Compose and API-first delivery remain accepted defaults.
 
 The reference enriches the generator architecture; full QA/RCA is a separately gated extension rather than the minimum product. Runtime cannot invent schemas, joins or formulas from uploaded prose. It compiles or fills approved contracts. Missing semantics become clarification or onboarding work. Original MongoDB/Cypher and optional graph-database requirements remain adapter tracks; the generator targets SQL first and the analytical extension initially targets SQL. No full reference-parity claim applies to the core release.
 
@@ -193,7 +198,7 @@ Create tables by feature, not all at startup. P1 owns identity/policy/connection
 
 ### Scope and design simplification
 
-Replace the previous generic catalog-item/version registry and many semantic subtype tables with immutable JSONB document revisions, compiled snapshots and typed runtime tables. No existing data migration is required in this unimplemented repository. JSON schemas and compiler reference checks enforce domain structure; composite database FKs enforce scope/ownership for stable entities and runtime objects.
+Replace the previous generic catalog-item/version registry and many semantic subtype tables with immutable JSONB document revisions, compiled snapshots and typed runtime tables. V1–V4 migrations now exist. Remediation must use additive, sequential Flyway migrations with explicit backfill and validation; do not edit applied migrations or assume existing state is disposable. JSON schemas and compiler reference checks enforce domain structure; composite database FKs enforce scope/ownership for stable entities and runtime objects.
 
 Notation: W means workspace-scoped RLS; WT means workspace/customer-scoped RLS; G means tightly restricted global identity/reference data. Every WT table has non-null workspace_id and tenant_id. Every W table has workspace_id. No nullable customer ID is used as a magic cross-tenant runtime identity. Same-scope FKs include both axes where applicable. Exact IDs may be UUIDs or opaque text tokens; security does not depend on unguessability.
 
@@ -399,6 +404,8 @@ Admin API or authorized Git CI publishes catalog documents. CLI support can call
 
 ## 15 Reviewed implementation phases
 
+Immediate implementation follows R0–R6 in the remediation patch to finish P1–P3. P4 follows the qualified PostgreSQL slice independently of P5/P6.
+
 | Phase | Engineering deliverables | Required gates |
 | --- | --- | --- |
 | P1 Foundation | Two-axis RLS/auth, flags, providers, typed governance calls, PostgreSQL discovery/validation adapter, jobs | Scope/credential isolation, provider restrictions, bounded operations |
@@ -419,7 +426,7 @@ Use PostgreSQL RLS/core fixtures initially and add DuckDB with P5, then native-e
 
 ## 17 Qualification decisions still open
 
-- Exact stable Spring Boot/Spring AI/driver/parser releases and support for authenticated MCP, SSE and direct-return contracts; Java 21 and PostgreSQL 16+ (PostgreSQL 18 local default) remain accepted defaults. Verify Spring AI `returnDirect`/streaming and `HikariCP`/`JdbcClient` forced RLS in pre-P1 spikes.
+- Qualification of the repository-pinned Spring Boot 4.2.0 / Spring AI 2.1.0 and driver/parser behavior, plus authenticated MCP, SSE and direct-return contracts when enabled; Java 21 remains the language baseline; qualify the existing PG17 local fixture first and retain PG18/PG16+ as separate compatibility targets. Qualify pooled forced RLS for the generator; qualify `returnDirect`/streaming before analytical integration enablement.
 - Native dialect parser coverage, supported TVF/array/temporal shapes, dry-run/cost/cancellation capabilities. Unsupported operations stay disabled.
 - Final evidence/contract TTLs, byte limits, RCA deadlines and per-engine quota values before activation; new starting TTLs are specified in PRD Section 7.
 - Embedding model/dimension, route model IDs, parser/extraction ceilings, schema JSON definitions and packet/tool schema versions.
@@ -477,3 +484,90 @@ Preview rows are delivered from EvidenceStore only after current checks and expi
 ### Changes to v2.0 scope
 
 The main correction is generator-first sequencing. Full QA/RCA remains planned and feature-gated, with all reference suites retained. MCP/SSE, five-role orchestration, DuckDB, temporal recipes and RCA tables no longer block core generation. QueryContract makes query-only behavior concrete; optional graph context and the originally named targets regain independent delivery tracks. Production hosting remains deferred and no implementation begins in this revision.
+
+## 20 PostgreSQL remediation architecture
+
+### 20.1 Generation path and authority
+
+The required path is: verified request context -> current authorization and feature policy -> resolved destination/binding context -> pinned approved catalog plus current validity -> authorized retrieval/context manifest -> explicit model route -> structured intent -> validated relational plan -> SQL artifact -> optional authorized typed EXPLAIN -> deterministic response.
+
+Use one bounded generation application service for REST and any enabled MCP/agent adapter. Typed compile requests bypass the model but pass the same authorization/compiler checks. No raw LLM SQL enters the executor. Execution, evidence and RCA remain separate disabled capabilities during this release.
+
+An immutable ResolvedConnectionContext carries workspace/tenant/principal, operation, connection identity, current policy revision and approved object bindings. Obtain a credential-versioned destination handle lazily only for DISCOVER/INSPECT; query-only generation must not require warehouse reachability or secret access. AuthorizationService checks live membership/status, operation/object/document grants, row claims and PII resource permissions. Scope values remain server-owned. A missing or revoked mapping fails closed for GENERATE/INSPECT; DISCOVER instead uses its explicitly granted object scope to create observations before mappings exist; a canonical physical name is usable only through an explicit verified binding.
+
+The application datasource is used only for scoped application persistence. DestinationConnectionResolver and WarehouseConnectionRegistry supply isolated warehouse connections keyed by both scope axes, connection and credential version. Resolve customer secret references without shared fallback; retire pools on rotation/revocation. Apply endpoint/TLS/driver restrictions, bounded connection establishment, read-only metadata/EXPLAIN privileges and statement cancellation. Never pass secret values to models or persist them in artifacts.
+
+### 20.2 Relational plan and inspection
+
+Compile explicit source instances, oriented join edges, typed expressions and scan-local security predicates. Evaluate cardinality in traversal direction and track the grain of each measure, including measures originating on a joined dimension. Reject duplicate/cyclic/ambiguous paths unless explicitly supported. Preserve LEFT JOIN null semantics by filtering scans or appropriately scoped join inputs, not nullable-side predicates in the final WHERE.
+
+Validate aggregate argument types, grouping, aliases, null semantics, operator compatibility and parameter values before rendering. Mandatory predicates become bounded typed expressions; any retained fragment parser must reject unsupported functions, external scans or unbound fields. FILTER_ONLY is server-predicate-only. Apply column policy in joins, filters, grouping, ordering and output without treating hashes as anonymization.
+
+EXPLAIN uses the actual authorized destination and typed parameters, never regex substitution with NULL. It is non-executing, separately granted, bounded and cancellable. Artifact structural readiness and inspection outcome remain separate; a known invalid-query inspection returns validation failure rather than READY; timeout/unavailability and denied inspection have distinct explicit outcomes. None authorizes execution. Generated SQL itself retains mandatory security bindings even in query-only mode.
+
+### 20.3 Catalog and context consistency
+
+Separate draft head and approved head; include connection-qualified physical source identities. Freeze the publication manifest, then compare expected revisions/validity in the short activation transaction. A concurrent change rejects stale activation. Runtime pins a catalog and context manifest per request but rechecks current revocation before inspection/delivery. Changed types, keys and dropped objects invalidate dependent bindings as well as dropped fields.
+
+Relationship provenance records declared/enforced/unverified/inferred status, composite keys, direction and evidence. Review does not prove uniqueness; aggregation requires qualified grain/cardinality. Description channels retain native, human and AI-draft values independently. Candidate metadata from customer-private schemas remains WT-scoped or is explicitly sanitized before W publication.
+
+Retrieve under current document/object grants before ranking. Hydrate typed fields, accepted relationship IDs and required policy dependencies after retrieval; snippets alone are not a schema contract. Record catalog revision, document/chunk versions, binding version, policy revision and retrieval/profile versions in the context manifest. Missing mandatory context produces clarification rather than prompt truncation.
+
+### 20.4 Persistence changes to design before implementation
+
+Use additive sequential migrations after existing V4; do not allocate final migration numbers until the implementation batch is assembled. All new W/WT tables use FORCE RLS and scope-qualified FKs.
+
+| Existing area | Required schema evolution / constraint |
+| --- | --- |
+| Catalog documents and versions | Separate approved revision pointer; guarded draft/approval updates; preserve review events and historical versions |
+| Source observations/bindings | Connection-qualified physical identity; binding version, verified coverage/subset, validity and credential-independent fingerprint; scope-private overrides where required |
+| Relationship proposals | Ordered composite key pairs, traversal cardinality, constraint enforcement/provenance, evidence refs and immutable reviewed revisions |
+| Column annotations | Native/human/AI channels, source/field version, context/model/prompt refs, unknowns and approval lifecycle |
+| Query contracts/artifacts | Persist status/reason, resolved interpretation, binding/policy/operator versions, context manifest and hashes; scope-qualified snapshot/source references |
+| Grants and provider routes | Current status/revision, explicit DISCOVER alongside existing operation grants, typed source claim bindings, explicit fallback reference/version and activation validation |
+| Documents/indexes | Real original storage references, extraction/index status, embedding profile/version/dimension compatibility and grant-aware retrieval |
+| Jobs/quotas/audit | Implement the existing tables for bounded ingestion/indexing and request accounting; idempotent jobs/reservations and scoped audit writes, without a new broker |
+
+Backfill only derivable identities and pointers. Ambiguous historical mappings remain invalid until reviewed; never synthesize approval or permissive grants. Validate existing data before adding constraints and record migration outcomes. No destructive reset is assumed.
+
+### 20.5 Provider boundary and extension containment
+
+R5a delivers the shared LlmRouteResolver before R4 model calls; R5b later integrates generation. The resolver serves generation and drafting/embedding tasks, intersects workspace/customer/provider policy and enforces explicit fallback, route versions, bounded attempts, shared deadlines and usage reservations. Active-policy changes cannot remain indefinitely hidden behind replica-local caches. Provider credentials/endpoints must actually govern client construction; unavailable configured models fail closed.
+
+Deterministic rendering owns SQL, checks and citations. Optional explanation cannot add verified numerical facts. Before P5 is enabled, execution must load owned FetchContracts, verify expiry/hash/current policy and stream bounded evidence; egress DENY must remove the packet and REDACT must alter delivered fields. Evidence authorization/expiry also apply to copies in turn/history storage. These are extension release gates, not reasons to add agents to the generator.
+
+## 21 Reviewed boundary details and scope reductions
+
+### Identity, onboarding and private bindings
+
+Resolve the verified issuer/subject tuple to principals.principal_id; validate audience and expiry and current membership rather than equating JWT sub with an application ID. Test this with different subject/principal values. Add DISCOVER to the grant schema with no implicit backfill grants. Role-scoped authoring APIs must support draft read/write, policy assignment, exact-revision review, proposal acceptance/rejection, publication errors and tenant document/grant/binding administration. Use optimistic conflicts for stale review writes. A documented local bootstrap may seed directory/identity data; ongoing onboarding must not require direct SQL edits.
+
+Keep approved logical source definitions and their hashes W-scoped. Private destination observations and table/schema mappings are WT-scoped; pin their versions in WT query context/artifacts, not in a shared catalog manifest. For this slice require compatible logical fields; incompatible custom logical schemas use separate authorized workspaces. General WT logical-overlay merging remains future work, while private physical metadata isolation is mandatory now.
+
+Partial metadata coverage or missing discovery permissions cannot prove an object was dropped. Invalidate based on an authoritative successful observation of the relevant scope. Newly discovered fields are not queryable without explicit policy review or an existing narrowly approved import policy. Metadata auto-approval must not silently manufacture PUBLIC authorization.
+
+### Row claims, lookup joins and views
+
+Extend RlsPolicySpec with typed claim-to-field bindings. Missing/empty required claims deny access; values within a claim use IN/OR, required claim dimensions combine with AND. Compose those constraints outside user OR expressions. Reject a customer workflow that disables tenant filtering through customerRlsRequired=false; reviewed EXEMPT_PUBLIC_DIM remains the bounded exception.
+
+The first JOIN_LOOKUP implementation is one hop to a qualified DIRECT_COLUMN source. Require globally unique keys or sufficient composite correlation to distinguish tenant-local identifiers on the source and lookup sides. A filtered lookup IN query alone is not isolation when two tenants share a local key. Apply mandatory/claim policies to lookup scans and reject unsupported deeper chains/cycles. Require explicit qualified uniqueness before approving aggregation; no name similarity or profile sample is proof.
+
+Represent identifiers as components with native case; do not split quoted names on dots or resolve case-distinct fields by equalsIgnoreCase. Table/view discovery is broader than queryability. Admit only qualified row-preserving views whose tenant/claim semantics are enforceable; opaque views or preaggregated cross-tenant rows remain authoring-only. A generic view analyzer is unnecessary for this slice.
+
+### Bounded runtime and clear outcomes
+
+GENERATE authorizes stored bindings without obtaining a warehouse datasource/credential. DISCOVER can run before a binding exists. INSPECT requires approved bindings, credentials and its own grant; never silently inspect a different destination. An unavailable warehouse does not revoke a valid generation binding, but explicit revocation does.
+
+Define response status/schema updates in R0: supported structure without requested inspection is READY/NOT_PERFORMED; a known invalid-query inspection is validation failure; requested unauthorized inspection is denied; timeout/unavailability is explicit. Persist and return the same result. Do not leak source names, SQL or parameter values on access failures; sanitize driver/provider diagnostics. Artifact retrieval, if exposed, uses current owner/resource grants.
+
+Use at most two total intent-generation calls, including any retry, repair or fallback, inside the 60-second deadline. Separate bounded draft/index work from interactive generation. Chat routing and embedding routing share policy but have distinct capability registries; a single approved embedding implementation is enough. Exact scoped pgvector search is sufficient initially, with no ANN tuning or generic embedding migration framework.
+
+Run deterministic integration/CI without paid provider calls. Release qualification uses explicitly configured providers and synthetic data, records actual model/route/prompt versions and is refreshed on relevant changes. Disable unqualified providers rather than silently falling back. Required tests must fail, not skip, if PostgreSQL infrastructure is unavailable.
+
+R0 disables multi-agent/SSE, conversations and the MCP profile as well as execution/evidence/RCA; do not leave calculator or compile tools exposed through an unqualified transport. E1–E5 govern later re-enablement. Existing PostgreSQL jobs/quotas suffice for work that needs them; do not add generic scheduling, scan-credit billing or multi-replica agent infrastructure to the generator release.
+
+### Migration design additions from review
+
+Add WT equivalents for customer-owned sync runs/observations (for example tenant_schema_sync_runs and tenant_schema_observations) with non-null tenant_id, scoped FKs and FORCE RLS. Existing W observation tables remain for explicitly shared imports; do not add nullable tenant IDs as a shortcut. Customer physical bindings continue to reference connection-qualified observations without exposing private identifiers through W indexes. Backfill existing W observations only when ownership is known; otherwise quarantine for review rather than guessing ownership.
+
+Extend the connection_grants operation constraint with DISCOVER; represent resource-level unmasked entitlement explicitly in the chosen grant/policy record and test its intersection with tenant PII tier. Typed claim bindings and composite key metadata can remain validated versioned JSON fields in catalog specs; they do not need a new relational policy engine. Draft/approved heads, artifact outcome/schema version and live validity are separate state concerns and must not be collapsed into a single active boolean.

@@ -17,6 +17,11 @@ public class PostgresWarehouseDialect implements WarehouseDialect {
         return "POSTGRES";
     }
 
+    public boolean validOutputAlias(String alias) {
+        // This dialect accepts ASCII only, so character and byte lengths coincide.
+        return alias != null && alias.length() <= 63 && SAFE_IDENTIFIER.matcher(alias).matches();
+    }
+
     @Override
     public String quoteIdentifier(String identifier) {
         if (identifier == null || !SAFE_IDENTIFIER.matcher(identifier).matches()) {

@@ -1,15 +1,13 @@
 package com.translator.rag;
 
+import com.translator.ContentHash;
 import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
@@ -43,7 +41,7 @@ public class DocumentIngestionService {
             String rawText
     ) {
         List<String> chunks = chunkText(rawText, DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS);
-        String contentHash = sha256Hex(rawText);
+        String contentHash = ContentHash.sha256Hex(rawText);
 
         int version = tx.inWorkspaceScope(workspaceId, false, () -> {
             Integer current = jdbcClient.sql("""
@@ -110,7 +108,7 @@ public class DocumentIngestionService {
             String rawText
     ) {
         List<String> chunks = chunkText(rawText, DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS);
-        String contentHash = sha256Hex(rawText);
+        String contentHash = ContentHash.sha256Hex(rawText);
 
         int version = tx.inTenantScope(context, false, () -> {
             Integer current = jdbcClient.sql("""
@@ -196,15 +194,6 @@ public class DocumentIngestionService {
             }
         }
         return List.copyOf(chunks);
-    }
-
-    private static String sha256Hex(String value) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
     }
 
     public record IngestResult(String documentId, int version, int chunkCount, String contentHash) {

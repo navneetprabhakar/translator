@@ -14,4 +14,8 @@ public interface WarehouseDialect {
     String qualifyTable(String schema, String tableName);
 
     String parameterPlaceholder(String paramName, int oneBasedPosition);
+
+    default String sha256HexExpr(String columnExpr) {
+        return "encode(sha256(convert_to(" + columnExpr + "::text, 'UTF8')), 'hex')";
+    }
 }

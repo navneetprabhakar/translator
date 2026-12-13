@@ -16,6 +16,10 @@ public interface WarehouseConnector {
 
     ExplainResult dryRunExplain(String selectSql);
 
+    default ExplainResult dryRunExplain(String selectSql, java.util.Map<String, Object> namedParams) {
+        return dryRunExplain(selectSql);
+    }
+
     record DiscoveredTable(
             String schema,
             String tableName,

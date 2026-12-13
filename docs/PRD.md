@@ -1,17 +1,23 @@
 # Governed Analytical Query and RCA Platform Product Requirements
 
-Version: 2.1  
-Date: 2 December 2026  
-Status: Reviewed generator-first baseline with reference extensions; no implementation authorized  
-Owner: Navneet Prabhakar  
+Version: 2.1.1
+
+Date: 7 December 2026
+
+Status: PostgreSQL remediation baseline; documentation update only
+
+Owner: Navneet Prabhakar
+
 Companion: [Architecture](ARCHITECTURE.md) | [Java Component Blueprint](JAVA_COMPONENT_BLUEPRINT.md)  
 Primary reference: [Generalized system specification](/Users/navneetprabhakar/Downloads/GENERIC_SYSTEM_SPECIFICATION.md)
+
+Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
 
 ## 1 Product purpose and release boundary
 
 Build the originally requested multi-language query generator with default document-backed RAG, optional graph-backed context, auto-discovery and generated field descriptions. Apply the reference system's governance principles to this core. Metric/entity/record QA and T0–T3 RCA remain planned, separately enabled extensions; they are not prerequisites for generating a query. Models resolve intent against grounded knowledge; server code owns binding, authorization, supported transformations and validation. Numerical answers and RCA require the execution/evidence extension.
 
-The supplied generalized specification is the functional reference for governance and analytical extensions; it does not erase the original generator scope. Its descriptions of an existing system are not treated as verification of this project's implementation. Version 2.1 retains two-axis scope but corrects the v2.0 release sequence; there is no deployed application or data migration to preserve here.
+The supplied generalized specification is the functional reference for governance and analytical extensions; it does not erase the original generator scope. Its descriptions of an existing system are not treated as verification of this project's implementation. Version 2.1 retains two-axis scope but corrects the v2.0 release sequence; the repository now contains a partial implementation whose migrations and existing state must be considered during remediation.
 
 The original product requirements remain: default RAG, an optional graph database extension, automatic schema and relationship discovery, LLM-generated descriptions, feature-controlled connectors, multiple LLM providers, and SQL/MongoDB/Cypher target support delivered in the core adapter track. The first slice generates PostgreSQL queries, followed by BigQuery/Databricks and MongoDB/Cypher as core adapter deliverables independently of RCA. MongoDB and Cypher require their own contract validators; SQL AST controls cannot be claimed to secure them.
 
@@ -19,21 +25,21 @@ The original product requirements remain: default RAG, an optional graph databas
 
 | Area | Accepted baseline |
 | --- | --- |
-| Application | Java 21, stable compatible Spring Boot/Spring AI BOMs, Spring Web MVC; no snapshots |
+| Application | Java 21; current repository baseline Spring Boot 4.2.0 and Spring AI 2.1.0; Spring Web MVC. Retain pins during remediation and qualify compatibility. |
 | Build and persistence | Maven, Spring JDBC/JdbcClient, Flyway; explicit SQL, no default JPA |
-| State | PostgreSQL 16+ (PostgreSQL 18 local default), tested pgvector, full-text search, JSONB, forced RLS |
+| State | PostgreSQL 17 is the current local/remediation qualification baseline with pgvector, full-text search, JSONB and forced RLS. PG18 upgrade and PG16+ portability remain separate qualification targets. |
 | Development | Docker Compose PostgreSQL and Keycloak, local application, filesystem uploads and environment-resolved secret references |
 | Authentication | OIDC locally with Keycloak; service authentication for the governance boundary |
 | LLMs | OpenAI and Anthropic adapters; one configured primary, explicitly permitted fallback, pinned models after evaluation |
 | Credentials | Customer-owned credentials by default; workspace-shared credentials only under explicit workspace policy and qualified isolation |
 | Embeddings | One approved model/profile initially; dimension selected by evaluation, not fixed to the reference example's 1536 |
 | Parsing | Server-side typed Query-IR compilation for core generation; JSqlParser candidate only for bounded SQL fragment/query validation where dialect support is qualified |
-| Uploads | TXT, Markdown, CSV dictionaries, DOCX, text PDF; 20 MB/file, 200 pages where applicable, bounded extraction, no initial OCR |
+| Uploads | First PostgreSQL slice: TXT and Markdown, 20 MB/file with bounded extraction/chunking. CSV dictionaries, DOCX and text PDF remain planned follow-ups; 200-page ceiling where applicable, no OCR. |
 | Interface | API-first REST with polling initially; SSE and authenticated MCP are analytical/client integration extensions |
 | Deployment | One build with in-process typed governance calls initially; split governance/MCP profile when that extension ships; Redis deferred |
 | Production | Cloud, region, hosting, object store, secret manager, production IdP and topology explicitly deferred |
 
-Exact dependency patches, models, extraction ceilings, and dialect support still need technical qualification. No infrastructure selection is implied by the local defaults.
+Current dependency pins are retained; model choices, extraction ceilings and declared dialect capabilities still require qualification. No infrastructure selection is implied by the local defaults.
 
 ### Capability boundaries
 
@@ -158,7 +164,7 @@ Query-only generation requires no warehouse execution or result retention. The f
 
 The earlier “no full result retention” default now means no indefinite retention. Complete bounded fetched results are stored temporarily for packet validation, paging and RCA. Proposed operational starting TTLs are 24 hours for factual evidence/contracts and seven days for active RCA evidence/investigations, configurable downward by policy. They are new design defaults requiring capacity/security qualification before activation. History remains 30 days, originals until deletion, backups seven days; no full rows are copied into conversation messages. Expired evidence cannot support a new factual claim; return expired/unavailable or refetch explicitly.
 
-Retain the 60-second shared deadline for a simple generation or factual turn, one SQL repair and at most two provider attempts per stage. RCA runs asynchronously with progress and a separately configured wall-clock/query/scan/token budget; it does not inherit an impossible 60-second end-to-end guarantee. One packaging repair is separate from SQL repair but shares the active task budget and has no tools.
+Generation has a 60-second shared deadline and at most two intent-model calls total, including any retry, repair or approved fallback. With the factual-QA extension, permit one SQL repair and at most two provider attempts per stage under the shared factual-turn budget; one tool-disabled packaging repair shares that budget. RCA runs asynchronously with progress and a separately configured wall-clock/query/scan/token budget. Drafting/indexing has separately bounded work budgets.
 
 ## 8 Acceptance and evaluation
 
@@ -178,6 +184,8 @@ Core generator gates cover isolation, catalog visibility, reference binding, sup
 Retain at least 60 question-level cases, including at least 20 clarify/refuse/access/stale-context cases and a held-out subset. All deterministic security and conservation gates must pass. Target at least 90% semantically correct steward-reviewed query artifacts for supported generator cases, and correct evidence-backed answers for enabled QA cases and 90% correct clarify/refuse behavior; report false refusals, connector coverage, latency and cost. These are acceptance targets, not existing results. Add synthetic non-commerce catalog fixtures to prove the runtime does not hard-code the first evaluation domain.
 
 ## 9 Reviewed implementation phases
+
+The immediate release is the R0–R6 remediation sequence in the patch, completing the P1–P3 PostgreSQL journey. Existing P5/P6 components do not advance this release gate.
 
 | Phase | Deliverable | Exit gate |
 | --- | --- | --- |
@@ -219,3 +227,37 @@ The reference supplies governance and an analytical extension specification. Ver
 | Semantic validation relied on vague approval/proof | Bounded operator/grain checks and deterministic typed formula evaluation; no universal theorem prover |
 | Reference fields/controls were omitted | TVF binding enum, skip rules, fixed action keys, protocol mapping and mathematical tolerances restored in architecture |
 | Relational metadata and JSON plan versioning were underspecified | Same-scope FKs, atomic snapshot hashes, normalized grants and execution-policy version checks |
+
+## 13 PostgreSQL remediation release contract
+
+The first release is generation-only: select an authorized tenant-owned PostgreSQL destination, resolve a table/view or relational index, discover metadata, review relationship/description proposals, add business context, and obtain grounded SQL with typed parameters and optional separately authorized EXPLAIN. No warehouse result rows or RCA conclusions are required.
+
+| Area | Required for this release | Explicit boundary |
+| --- | --- | --- |
+| Connections | Current membership/grants and verified bindings; lazy destination/credential acquisition only for discovery/inspection | No shared-credential fallback, federation or implicit canonical mapping |
+| Compiler | Projection, typed comparisons, null predicates, IN, AND/OR, approved equijoins, grouping, COUNT/SUM/MIN/MAX/AVG, order and limit | Reject unsupported syntax/types and unproven fan-out; preserve LEFT JOIN semantics |
+| Onboarding | Exact object resolution, composite declared FKs, reviewed inferred candidates, provenance-backed column drafts, human-overlay preservation | No automatic promotion of inferred joins or business meaning |
+| Knowledge | TXT/Markdown, scoped versioned originals/chunks, exact/lexical/vector retrieval with one approved profile, dependency-complete typed context | Explicit lexical-only mode when vector retrieval is unavailable/disallowed; no silent quality equivalence claim |
+| Providers | OpenAI/Anthropic qualification, explicit routes/fallback, current restrictions, bounded retries/deadlines/usage | No first-available-provider fallback; no mandatory multi-agent chain |
+| Output | Query artifact, resolved interpretation, citations/context manifest, per-check status | No execution authority; known invalid-query inspection cannot return READY |
+
+SEC/CAT/KNW/QRY requirements apply through these supported capabilities. Resource authorization is distinct from W/WT RLS. Row claims must constrain queries, FILTER_ONLY permits approved server predicates only, and unmasked access requires both verified tier and resource permission. Retrieval filters grants before candidate materialization.
+
+Release gates are G0–G6 in the patch. They include zero skipped required integration tests, result-based compiler regression tests, two isolated destination databases, current permission/revocation checks, and at least 60 question-level cases (at least 20 adverse/clarify/refuse/stale-context cases and a held-out subset). Meet the existing 90% semantic correctness and clarify/refuse targets and report false refusals separately. Deterministic security tests must all pass; quality averages cannot compensate for a security failure.
+
+Warehouse execution, evidence delivery/export and RCA must remain unavailable to customer-facing REST/MCP paths until their owning extension gates pass. Gate enforcement itself is remediation work, not an assertion about current code. Retain the existing deterministic math and fixture utilities. Production hosting remains deferred.
+
+## 14 Pre-implementation review decisions
+
+The reviewed patch (review revision 1) corrects the following release contracts:
+
+- R5a provides provider-policy/credential/budget infrastructure before R4 drafting/embeddings; R5b integrates generation afterward. G0 contains unfinished features and records regressions; it does not require R2 fixes to exist already.
+- Add explicit DISCOVER permission. New-connection discovery precedes approved query bindings. Generation from still-valid approved bindings needs no live warehouse connection or secret access; requested inspection is independently authorized. Revoked connections/bindings/grants still deny generation.
+- The release includes minimal REST authoring: inspect/edit source policies, review/accept/reject descriptions and relationships, approve exact revisions, publish and inspect failures; tenant document upload and scoped grant/binding administration are required. No UI, GitOps workflow or manual database editing is required.
+- Exact physical metadata may be auto-imported, but new fields do not silently gain PUBLIC access. Missing required row claims deny access. A workspace boolean cannot switch off required tenant filtering.
+- Discovery supports view metadata; generation supports only views with qualified row-preserving isolation. Opaque/cross-tenant/preaggregated views remain explicitly unsupported. Initial customer mappings cover table/schema differences under the same logical field contract; incompatible models use separately authorized workspaces in this slice. General WT logical overlays remain future capability.
+- A known invalid-query inspection returns validation failure, not READY. Requested but unauthorized inspection is denied; timeout/unavailability is explicit. Errors must not expose inaccessible schema or raw provider/driver payloads.
+- Interactive generation has at most two intent-model calls total, including repair/retry/fallback, within its shared deadline. Drafting/indexing uses separately bounded work budgets. One approved embedding provider is sufficient; chat-provider support does not imply embedding capability.
+- Keep MCP, multi-agent/SSE, conversations, execution/evidence and RCA surfaces disabled for this release unless their own gates are qualified. Maintain core REST generation; avoid repairing unused analytical orchestration as a generator prerequisite.
+
+Production hosting remains deferred. These are planned requirements, not assertions that the current code enforces them.

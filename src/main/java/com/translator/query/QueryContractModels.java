@@ -14,7 +14,7 @@ public final class QueryContractModels {
     }
 
     public enum QueryStatus {
-        READY, CLARIFICATION_REQUIRED, UNSUPPORTED, DENIED
+        READY, CLARIFICATION_REQUIRED, UNSUPPORTED, DENIED, VALIDATION_FAILED
     }
 
     public enum CheckStatus {

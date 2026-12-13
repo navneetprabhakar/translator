@@ -73,20 +73,18 @@ public class PostgresQueryCompiler {
         checks.put("GRAIN_SAFETY", CheckStatus.NOT_PERFORMED);
         checks.put("ENGINE_INSPECTION", CheckStatus.NOT_PERFORMED);
 
+        var attempt = new CompilationAttempt(contractId, artifactId, scopeId, catalog, connectionId, context, intent, checks);
         if (catalog == null || intent == null || isBlank(intent.primarySourceId())) {
-            return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                    QueryStatus.CLARIFICATION_REQUIRED, checks, "Primary source is required");
+            return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Primary source is required");
         }
 
         DataSourceSpec primary = catalog.sources().get(intent.primarySourceId());
         if (primary == null) {
-            return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                    QueryStatus.CLARIFICATION_REQUIRED, checks, "Unknown approved source: " + intent.primarySourceId());
+            return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Unknown approved source: " + intent.primarySourceId());
         }
 
         if (intent.select().isEmpty()) {
-            return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                    QueryStatus.CLARIFICATION_REQUIRED, checks, "At least one select projection or aggregation is required");
+            return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "At least one select projection or aggregation is required");
         }
 
         // 1. Resolve joins and verify grain safety
@@ -95,7 +93,7 @@ public class PostgresQueryCompiler {
         Map<String, String> aliases = new LinkedHashMap<>();
         aliases.put(primary.id(), "t0");
 
-        List<AcceptedRelationship> resolvedJoins = new ArrayList<>();
+        List<OrientedJoin> resolvedJoins = new ArrayList<>();
         int aliasIdx = 1;
         for (String proposalId : intent.joinProposalIds()) {
             AcceptedRelationship rel = catalog.relationships().stream()
@@ -104,61 +102,91 @@ public class PostgresQueryCompiler {
                     .orElse(null);
             if (rel == null) {
                 checks.put("GRAIN_SAFETY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.CLARIFICATION_REQUIRED, checks, "Unapproved or missing relationship: " + proposalId);
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Unapproved or missing relationship: " + proposalId);
             }
-            if (!activeSources.containsKey(rel.leftSourceId()) && !activeSources.containsKey(rel.rightSourceId())) {
+            boolean leftPresent = activeSources.containsKey(rel.leftSourceId());
+            boolean rightPresent = activeSources.containsKey(rel.rightSourceId());
+            if (!leftPresent && !rightPresent) {
                 checks.put("GRAIN_SAFETY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.CLARIFICATION_REQUIRED, checks, "Disconnected join path: " + proposalId);
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Disconnected join path: " + proposalId);
             }
-            String newSourceId = activeSources.containsKey(rel.leftSourceId()) ? rel.rightSourceId() : rel.leftSourceId();
+            if (leftPresent && rightPresent) {
+                checks.put("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
+                return attempt.fail(QueryStatus.UNSUPPORTED, "Cyclic or duplicate join path: " + proposalId);
+            }
+            boolean forward = leftPresent;
+            String newSourceId = forward ? rel.rightSourceId() : rel.leftSourceId();
+            Cardinality effectiveCardinality = forward ? rel.cardinality() : invertCardinality(rel.cardinality());
             DataSourceSpec joinedSource = catalog.sources().get(newSourceId);
             if (joinedSource == null) {
                 checks.put("GRAIN_SAFETY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.UNSUPPORTED, checks, "Missing target source in relationship: " + newSourceId);
+                return attempt.fail(QueryStatus.UNSUPPORTED, "Missing target source in relationship: " + newSourceId);
             }
             activeSources.put(newSourceId, joinedSource);
             aliases.put(newSourceId, "t" + aliasIdx++);
-            resolvedJoins.add(rel);
+            resolvedJoins.add(new OrientedJoin(rel, newSourceId, effectiveCardinality));
         }
 
         boolean hasAggregate = intent.select().stream().anyMatch(s -> s.agg() != AggregateOp.NONE);
         if (hasAggregate) {
-            for (AcceptedRelationship rel : resolvedJoins) {
-                if (rel.cardinality() == Cardinality.ONE_TO_MANY
-                        || rel.cardinality() == Cardinality.MANY_TO_MANY
-                        || rel.cardinality() == Cardinality.UNKNOWN) {
+            // A many-to-one edge preserves the primary row count but can repeat its target.
+            // Track the responsible edge per branch, including subsequent one-to-one hops.
+            Map<String, String> repeatedBy = new LinkedHashMap<>();
+            for (OrientedJoin join : resolvedJoins) {
+                if (join.effectiveCardinality() == Cardinality.ONE_TO_MANY
+                        || join.effectiveCardinality() == Cardinality.MANY_TO_MANY
+                        || join.effectiveCardinality() == Cardinality.UNKNOWN) {
                     checks.put("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
-                    return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                            QueryStatus.UNSUPPORTED, checks,
-                            "Cannot aggregate across join " + rel.proposalId() + " with cardinality " + rel.cardinality());
+                    return attempt.fail(QueryStatus.UNSUPPORTED,
+                            "Cannot aggregate across join " + join.rel().proposalId()
+                                    + " with effective cardinality " + join.effectiveCardinality());
+                }
+                AcceptedRelationship rel = join.rel();
+                String parent = join.joinedSourceId().equals(rel.rightSourceId())
+                        ? rel.leftSourceId() : rel.rightSourceId();
+                if (join.effectiveCardinality() == Cardinality.MANY_TO_ONE) {
+                    repeatedBy.put(join.joinedSourceId(), rel.proposalId());
+                } else if (repeatedBy.containsKey(parent)) {
+                    repeatedBy.put(join.joinedSourceId(), repeatedBy.get(parent));
+                }
+            }
+            for (SelectItem item : intent.select()) {
+                String sourceId = isBlank(item.sourceId()) ? primary.id() : item.sourceId();
+                boolean sensitiveToDuplicates = switch (item.agg()) {
+                    case SUM, AVG, COUNT -> true;
+                    case MIN, MAX, NONE -> false;
+                };
+                if (sensitiveToDuplicates && repeatedBy.containsKey(sourceId)) {
+                    checks.put("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
+                    return attempt.fail(QueryStatus.UNSUPPORTED, "Cannot compute " + item.agg() + " of "
+                                    + sourceId + "." + item.column() + " because join " + repeatedBy.get(sourceId)
+                                    + " can repeat rows of " + sourceId);
                 }
             }
         }
-        checks.put("GRAIN_SAFETY", CheckStatus.PASS);
 
         // 2. Compile SELECT expressions and enforce column access policy
         List<String> selectClauses = new ArrayList<>();
         Set<String> declaredSelectAliases = new LinkedHashSet<>();
+        Map<String, String> dimensions = new LinkedHashMap<>();
 
         for (SelectItem item : intent.select()) {
             String srcId = isBlank(item.sourceId()) ? primary.id() : item.sourceId();
             DataSourceSpec source = activeSources.get(srcId);
             if (source == null) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.CLARIFICATION_REQUIRED, checks, "Select references unjoined source: " + srcId);
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Select references unjoined source: " + srcId);
             }
-            String safeAlias = dialect.quoteIdentifier(item.alias());
-            declaredSelectAliases.add(item.alias());
+            if (!dialect.validOutputAlias(item.alias()) || !declaredSelectAliases.add(item.alias())) {
+                checks.put("COLUMN_POLICY", CheckStatus.FAIL);
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Invalid or duplicate output alias: " + item.alias());
+            }
 
+            String safeAlias = dialect.quoteIdentifier(item.alias());
             if ("*".equals(item.column())) {
                 if (item.agg() != AggregateOp.COUNT) {
                     checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                    return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                            QueryStatus.DENIED, checks, "SELECT * is forbidden; specify explicit fields");
+                    return attempt.fail(QueryStatus.DENIED, "SELECT * is forbidden; specify explicit fields");
                 }
                 selectClauses.add("COUNT(*) AS " + safeAlias);
                 continue;
@@ -167,29 +195,24 @@ public class PostgresQueryCompiler {
             FieldSpec field = source.findField(item.column());
             if (field == null) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.CLARIFICATION_REQUIRED, checks, "Unknown column: " + srcId + "." + item.column());
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Unknown column: " + srcId + "." + item.column());
             }
 
             if (field.accessPolicy() == AccessPolicy.FORBIDDEN || field.accessPolicy() == AccessPolicy.FILTER_ONLY) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.DENIED, checks,
+                return attempt.fail(QueryStatus.DENIED,
                         "Column " + field.name() + " has policy " + field.accessPolicy() + " and cannot be projected");
             }
 
-            String colRef = aliases.get(srcId) + "." + dialect.quoteIdentifier(field.name());
-            String projectedExpr = colRef;
-
-            if (field.accessPolicy() == AccessPolicy.MASKED && context.piiTier() != PiiTier.UNMASKED) {
-                if (item.agg() == AggregateOp.SUM || item.agg() == AggregateOp.AVG) {
-                    checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                    return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                            QueryStatus.DENIED, checks, "Numeric aggregation disallowed on MASKED column " + field.name());
-                }
-                projectedExpr = "encode(sha256(convert_to(" + colRef + "::text, 'UTF8')), 'hex')";
+            if (field.accessPolicy() == AccessPolicy.MASKED && context.piiTier() != PiiTier.UNMASKED
+                    && (item.agg() == AggregateOp.SUM || item.agg() == AggregateOp.AVG)) {
+                checks.put("COLUMN_POLICY", CheckStatus.FAIL);
+                return attempt.fail(QueryStatus.DENIED, "Numeric aggregation disallowed on MASKED column " + field.name());
             }
-
+            String projectedExpr = project(aliases.get(srcId), field, context);
+            if (item.agg() == AggregateOp.NONE) {
+                dimensions.put(item.alias(), projectedExpr);
+            }
             String finalExpr = switch (item.agg()) {
                 case NONE -> projectedExpr;
                 case COUNT -> "COUNT(" + projectedExpr + ")";
@@ -201,35 +224,57 @@ public class PostgresQueryCompiler {
             selectClauses.add(finalExpr + " AS " + safeAlias);
         }
 
-        // 3. Compile WHERE filters + mandatory RLS predicates
+        // 3. Compile scan-local RLS & mandatory predicates (attach LEFT JOIN predicates to ON, not WHERE)
         List<String> whereClauses = new ArrayList<>();
+        Map<String, List<String>> joinOnPredicates = new LinkedHashMap<>();
         List<String> mandatoryApplied = new ArrayList<>();
         Set<String> reservedSecurityParams = new LinkedHashSet<>();
+        Set<String> leftJoinedSourceIds = new LinkedHashSet<>();
+        for (OrientedJoin join : resolvedJoins) {
+            if ("LEFT".equalsIgnoreCase(join.rel().joinType())) {
+                leftJoinedSourceIds.add(join.joinedSourceId());
+            }
+        }
 
         for (DataSourceSpec source : activeSources.values()) {
             String srcAlias = aliases.get(source.id());
+            List<String> targetList = leftJoinedSourceIds.contains(source.id())
+                    ? joinOnPredicates.computeIfAbsent(source.id(), k -> new ArrayList<>())
+                    : whereClauses;
+
             if (catalog.policy().customerRlsRequired()) {
                 RlsPolicySpec rls = source.rlsPolicy();
                 if (rls == null) {
                     checks.put("RLS_INJECTION", CheckStatus.FAIL);
-                    return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                            QueryStatus.DENIED, checks, "Missing RLS policy on source " + source.id());
+                    return attempt.fail(QueryStatus.DENIED, "Missing RLS policy on source " + source.id());
                 }
                 switch (rls.mode()) {
                     case DIRECT_COLUMN -> {
                         String pred = srcAlias + "." + dialect.quoteIdentifier(rls.tenantColumn()) + " = :sys_tenant_id";
-                        whereClauses.add(pred);
+                        targetList.add(pred);
                         mandatoryApplied.add(pred);
                         reservedSecurityParams.add("sys_tenant_id");
                     }
                     case JOIN_LOOKUP -> {
                         DataSourceSpec lookup = catalog.sources().get(rls.lookupSourceId());
+                        FieldSpec lookupKeyField = lookup != null ? lookup.findField(rls.lookupKey()) : null;
+                        if (lookup == null || lookupKeyField == null || !lookupKeyField.primaryKey()) {
+                            checks.put("RLS_INJECTION", CheckStatus.FAIL);
+                            return attempt.fail(QueryStatus.DENIED,
+                                    "JOIN_LOOKUP requires a globally unique primaryKey on lookup source " + rls.lookupSourceId() + "." + rls.lookupKey());
+                        }
                         String lookupTable = resolvePhysicalTable(lookup, customerTableOverrides);
+                        StringBuilder lkWhere = new StringBuilder("lk.")
+                                .append(dialect.quoteIdentifier(rls.tenantColumn()))
+                                .append(" = :sys_tenant_id");
+                        if (!isBlank(lookup.mandatoryPredicate())) {
+                            lkWhere.append(" AND (").append(lookup.mandatoryPredicate().trim()).append(")");
+                        }
                         String pred = srcAlias + "." + dialect.quoteIdentifier(rls.localKey())
                                 + " IN (SELECT lk." + dialect.quoteIdentifier(rls.lookupKey())
                                 + " FROM " + lookupTable + " lk"
-                                + " WHERE lk." + dialect.quoteIdentifier(rls.tenantColumn()) + " = :sys_tenant_id)";
-                        whereClauses.add(pred);
+                                + " WHERE " + lkWhere + ")";
+                        targetList.add(pred);
                         mandatoryApplied.add(pred);
                         reservedSecurityParams.add("sys_tenant_id");
                     }
@@ -238,7 +283,7 @@ public class PostgresQueryCompiler {
             }
             if (!isBlank(source.mandatoryPredicate())) {
                 String mp = "(" + source.mandatoryPredicate().trim() + ")";
-                whereClauses.add(mp);
+                targetList.add(mp);
                 mandatoryApplied.add(mp);
             }
         }
@@ -251,19 +296,16 @@ public class PostgresQueryCompiler {
             DataSourceSpec source = activeSources.get(srcId);
             if (source == null) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.CLARIFICATION_REQUIRED, checks, "Filter references unjoined source: " + srcId);
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Filter references unjoined source: " + srcId);
             }
             FieldSpec field = source.findField(filter.column());
             if (field == null) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.CLARIFICATION_REQUIRED, checks, "Unknown filter column: " + srcId + "." + filter.column());
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Unknown filter column: " + srcId + "." + filter.column());
             }
             if (field.accessPolicy() == AccessPolicy.FORBIDDEN) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                        QueryStatus.DENIED, checks, "FORBIDDEN column cannot be filtered: " + field.name());
+                return attempt.fail(QueryStatus.DENIED, "FORBIDDEN column cannot be filtered: " + field.name());
             }
             String colRef = aliases.get(srcId) + "." + dialect.quoteIdentifier(field.name());
             if (filter.op() == FilterOp.IS_NULL) {
@@ -291,36 +333,46 @@ public class PostgresQueryCompiler {
         }
 
         // 4. Validate GROUP BY and ORDER BY against policy
-        List<String> groupByClauses = new ArrayList<>();
-        for (String groupCol : intent.groupBy()) {
-            if (declaredSelectAliases.contains(groupCol)) {
-                groupByClauses.add(dialect.quoteIdentifier(groupCol));
+        // PostgreSQL resolves ambiguous GROUP BY names against input columns first.
+        // Bind aliases to the exact projected expression, including any masking.
+        Set<String> groupByClauses = new LinkedHashSet<>();
+        for (String key : intent.groupBy()) {
+            if (dimensions.containsKey(key)) {
+                groupByClauses.add(dimensions.get(key));
+            } else if (declaredSelectAliases.contains(key)) {
+                checks.put("GRAIN_SAFETY", CheckStatus.FAIL);
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Cannot group by aggregate alias: " + key);
             } else {
-                FieldSpec f = primary.findField(groupCol);
-                if (f == null || f.accessPolicy() == AccessPolicy.FORBIDDEN || f.accessPolicy() == AccessPolicy.FILTER_ONLY) {
+                String expression = primaryExpression(primary, key, context);
+                if (expression == null) {
                     checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                    return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                            QueryStatus.DENIED, checks, "Disallowed GROUP BY target: " + groupCol);
+                    return attempt.fail(QueryStatus.DENIED, "Disallowed GROUP BY target: " + key);
                 }
-                groupByClauses.add(aliases.get(primary.id()) + "." + dialect.quoteIdentifier(f.name()));
+                groupByClauses.add(expression);
             }
+        }
+        boolean grouped = hasAggregate || !groupByClauses.isEmpty();
+        if (grouped && !groupByClauses.containsAll(dimensions.values())) {
+            checks.put("GRAIN_SAFETY", CheckStatus.FAIL);
+            return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Every non-aggregate projection must be grouped");
         }
 
         List<String> orderByClauses = new ArrayList<>();
         for (OrderItem order : intent.orderBy()) {
             String target = order.aliasOrColumn();
-            if (declaredSelectAliases.contains(target)) {
-                orderByClauses.add(dialect.quoteIdentifier(target) + " " + order.direction().name());
-            } else {
-                FieldSpec f = primary.findField(target);
-                if (f == null || f.accessPolicy() == AccessPolicy.FORBIDDEN || f.accessPolicy() == AccessPolicy.FILTER_ONLY) {
-                    checks.put("COLUMN_POLICY", CheckStatus.FAIL);
-                    return failOutcome(contractId, artifactId, scopeId, catalog, connectionId, context, intent,
-                            QueryStatus.DENIED, checks, "Disallowed ORDER BY target: " + target);
-                }
-                orderByClauses.add(aliases.get(primary.id()) + "." + dialect.quoteIdentifier(f.name()) + " " + order.direction().name());
+            boolean output = declaredSelectAliases.contains(target);
+            String expression = output ? dialect.quoteIdentifier(target) : primaryExpression(primary, target, context);
+            if (expression == null) {
+                checks.put("COLUMN_POLICY", CheckStatus.FAIL);
+                return attempt.fail(QueryStatus.DENIED, "Disallowed ORDER BY target: " + target);
             }
+            if (grouped && !output && !groupByClauses.contains(expression)) {
+                checks.put("GRAIN_SAFETY", CheckStatus.FAIL);
+                return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Ungrouped ORDER BY target: " + target);
+            }
+            orderByClauses.add(expression + " " + order.direction().name());
         }
+        checks.put("GRAIN_SAFETY", CheckStatus.PASS);
         checks.put("COLUMN_POLICY", CheckStatus.PASS);
 
         // 5. Render deterministic SQL
@@ -328,11 +380,9 @@ public class PostgresQueryCompiler {
         sql.append(String.join(", ", selectClauses));
         sql.append(" FROM ").append(resolvePhysicalTable(primary, customerTableOverrides)).append(" ").append(aliases.get(primary.id()));
 
-        for (AcceptedRelationship rel : resolvedJoins) {
-            boolean leftIsNew = !rel.leftSourceId().equals(primary.id()) && activeSources.containsKey(rel.leftSourceId());
-            String joinedId = activeSources.containsKey(rel.rightSourceId()) && !rel.rightSourceId().equals(primary.id())
-                    ? rel.rightSourceId()
-                    : rel.leftSourceId();
+        for (OrientedJoin join : resolvedJoins) {
+            AcceptedRelationship rel = join.rel();
+            String joinedId = join.joinedSourceId();
             DataSourceSpec joined = activeSources.get(joinedId);
             String joinKw = "LEFT".equalsIgnoreCase(rel.joinType()) ? "LEFT JOIN" : "INNER JOIN";
             sql.append(" ").append(joinKw).append(" ")
@@ -341,6 +391,12 @@ public class PostgresQueryCompiler {
                     .append(aliases.get(rel.leftSourceId())).append(".").append(dialect.quoteIdentifier(rel.leftColumn()))
                     .append(" = ")
                     .append(aliases.get(rel.rightSourceId())).append(".").append(dialect.quoteIdentifier(rel.rightColumn()));
+            List<String> extraOn = joinOnPredicates.get(joinedId);
+            if (extraOn != null && !extraOn.isEmpty()) {
+                for (String pred : extraOn) {
+                    sql.append(" AND ").append(pred);
+                }
+            }
         }
 
         if (!whereClauses.isEmpty()) {
@@ -394,6 +450,20 @@ public class PostgresQueryCompiler {
         return new CompilationOutcome(contract, artifact);
     }
 
+    private String primaryExpression(DataSourceSpec primary, String key, RequestSecurityContext context) {
+        FieldSpec field = primary.findField(key);
+        if (field == null || field.accessPolicy() == AccessPolicy.FORBIDDEN || field.accessPolicy() == AccessPolicy.FILTER_ONLY) {
+            return null;
+        }
+        return project("t0", field, context);
+    }
+
+    private String project(String alias, FieldSpec field, RequestSecurityContext context) {
+        String column = alias + "." + dialect.quoteIdentifier(field.name());
+        return field.accessPolicy() == AccessPolicy.MASKED && context.piiTier() != PiiTier.UNMASKED
+                ? dialect.sha256HexExpr(column) : column;
+    }
+
     private String resolvePhysicalTable(DataSourceSpec source, Map<String, String> overrides) {
         String rawFqn = (overrides != null && overrides.containsKey(source.id()))
                 ? overrides.get(source.id())
@@ -408,28 +478,36 @@ public class PostgresQueryCompiler {
         return dialect.quoteIdentifier(rawFqn);
     }
 
-    private static CompilationOutcome failOutcome(
-            String contractId,
-            String artifactId,
-            String scopeId,
-            CompiledCatalog catalog,
-            String connectionId,
-            RequestSecurityContext context,
-            StructuredQueryIntent intent,
-            QueryStatus status,
-            Map<String, CheckStatus> checks,
-            String reason
+    private record CompilationAttempt(
+            String contractId, String artifactId, String scopeId, CompiledCatalog catalog,
+            String connectionId, RequestSecurityContext context, StructuredQueryIntent intent,
+            Map<String, CheckStatus> checks
     ) {
-        String rev = catalog != null ? catalog.catalogRevision() : "NONE";
-        QueryContract contract = new QueryContract(
-                contractId, scopeId, rev, connectionId, "SQL", "POSTGRES",
-                context.workspaceId(), context.tenantId(), List.of(), intent, List.of()
-        );
-        QueryArtifact artifact = new QueryArtifact(
-                artifactId, contractId, status, rev, "POSTGRES", null,
-                Map.of(), List.of(), List.of(), Map.copyOf(checks), reason
-        );
-        return new CompilationOutcome(contract, artifact);
+        CompilationOutcome fail(QueryStatus status, String reason) {
+            String rev = catalog != null ? catalog.catalogRevision() : "NONE";
+            QueryContract contract = new QueryContract(
+                    contractId, scopeId, rev, connectionId, "SQL", "POSTGRES",
+                    context.workspaceId(), context.tenantId(), List.of(), intent, List.of()
+            );
+            QueryArtifact artifact = new QueryArtifact(
+                    artifactId, contractId, status, rev, "POSTGRES", null,
+                    Map.of(), List.of(), List.of(), Map.copyOf(checks), reason
+            );
+            return new CompilationOutcome(contract, artifact);
+        }
+    }
+
+    private static Cardinality invertCardinality(Cardinality c) {
+        return switch (c) {
+            case ONE_TO_ONE -> Cardinality.ONE_TO_ONE;
+            case MANY_TO_ONE -> Cardinality.ONE_TO_MANY;
+            case ONE_TO_MANY -> Cardinality.MANY_TO_ONE;
+            case MANY_TO_MANY -> Cardinality.MANY_TO_MANY;
+            case UNKNOWN -> Cardinality.UNKNOWN;
+        };
+    }
+
+    private record OrientedJoin(AcceptedRelationship rel, String joinedSourceId, Cardinality effectiveCardinality) {
     }
 
     private static boolean isBlank(String value) {

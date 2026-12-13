@@ -1,5 +1,6 @@
 package com.translator.onboarding;
 
+import com.translator.ContentHash;
 import com.translator.onboarding.CatalogSpecModels.AcceptedRelationship;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
@@ -10,12 +11,8 @@ import com.translator.onboarding.CatalogSpecModels.WorkspacePolicySpec;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -183,13 +180,7 @@ public class SemanticCompilerService {
         manifest.put("sources", sources);
         manifest.put("relationships", relationships);
 
-        String json = objectMapper.writeValueAsString(manifest);
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(json.getBytes(StandardCharsets.UTF_8));
-            return "sha256:" + HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
+        return "sha256:" + ContentHash.sha256Hex(objectMapper.writeValueAsString(manifest));
     }
 
     private static boolean isBlank(String value) {

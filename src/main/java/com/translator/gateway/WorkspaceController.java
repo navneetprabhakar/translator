@@ -1,6 +1,6 @@
 package com.translator.gateway;
 
-import com.translator.connector.PostgresReadOnlyConnector;
+import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.WarehouseConnector;
 import com.translator.state.repository.ConnectionProfileRepository;
 import com.translator.state.repository.ConnectionProfileRepository.ConnectionProfile;
@@ -34,18 +34,18 @@ public class WorkspaceController {
     private final SecurityContextResolver contextResolver;
     private final ConnectionProfileRepository connectionProfiles;
     private final FeatureFlagService featureFlags;
-    private final PostgresReadOnlyConnector postgresConnector;
+    private final DestinationConnectionRegistry destinationRegistry;
 
     public WorkspaceController(
             SecurityContextResolver contextResolver,
             ConnectionProfileRepository connectionProfiles,
             FeatureFlagService featureFlags,
-            PostgresReadOnlyConnector postgresConnector
+            DestinationConnectionRegistry destinationRegistry
     ) {
         this.contextResolver = contextResolver;
         this.connectionProfiles = connectionProfiles;
         this.featureFlags = featureFlags;
-        this.postgresConnector = postgresConnector;
+        this.destinationRegistry = destinationRegistry;
     }
 
     @GetMapping("/context")
@@ -102,7 +102,8 @@ public class WorkspaceController {
         if (!"POSTGRES".equals(profile.engine())) {
             throw new ResponseStatusException(HttpStatus.NOT_IMPLEMENTED, "Only POSTGRES discovery is enabled in P1");
         }
-        return postgresConnector.introspectSchema(schemaPattern);
+        return destinationRegistry.resolveForDiscovery(ctx.workspaceId(), connectionId)
+                .introspectSchema(schemaPattern);
     }
 
     private RequestSecurityContext requireWorkspaceAccess(Authentication authentication, String requestedWorkspaceId) {

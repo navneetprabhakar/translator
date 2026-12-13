@@ -1,5 +1,6 @@
 package com.translator.state.security;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -23,6 +24,7 @@ public class ScopedTransactionExecutor {
     private final TransactionTemplate readOnlyTemplate;
     private final Clock clock;
 
+    @Autowired
     public ScopedTransactionExecutor(
             JdbcClient jdbcClient,
             PlatformTransactionManager transactionManager

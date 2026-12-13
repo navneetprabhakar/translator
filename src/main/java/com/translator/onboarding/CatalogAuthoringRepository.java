@@ -1,5 +1,6 @@
 package com.translator.onboarding;
 
+import com.translator.ContentHash;
 import com.translator.onboarding.CatalogSpecModels.AcceptedRelationship;
 import com.translator.onboarding.CatalogSpecModels.Cardinality;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
@@ -15,11 +16,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.ObjectMapper;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,7 +58,7 @@ public class CatalogAuthoringRepository {
             String actorId
     ) {
         String specJson = objectMapper.writeValueAsString(specObject);
-        String specHash = sha256Hex(specJson);
+        String specHash = ContentHash.sha256Hex(specJson);
 
         return tx.inWorkspaceScope(workspaceId, false, () -> {
             Optional<Integer> current = jdbcClient.sql("""
@@ -362,15 +359,11 @@ public class CatalogAuthoringRepository {
     private StagedInputs loadStagedInputs(String workspaceId) {
         WorkspacePolicySpec policy = jdbcClient.sql("""
                 SELECT v.spec::text
-                FROM catalog_documents d
-                JOIN catalog_document_versions v
-                  ON d.workspace_id = v.workspace_id
-                 AND d.doc_kind = v.doc_kind
-                 AND d.doc_id = v.doc_id
-                 AND d.latest_revision = v.revision
-                WHERE d.workspace_id = ?
-                  AND d.doc_kind = 'WORKSPACE_POLICY'
+                FROM catalog_document_versions v
+                WHERE v.workspace_id = ?
+                  AND v.doc_kind = 'WORKSPACE_POLICY'
                   AND v.status = 'APPROVED'
+                ORDER BY v.revision DESC
                 LIMIT 1
                 """)
                 .param(workspaceId)
@@ -380,21 +373,18 @@ public class CatalogAuthoringRepository {
                 .orElse(new WorkspacePolicySpec("POSTGRES", true, 100, 1000));
 
         List<ApprovedSourceInput> sources = jdbcClient.sql("""
-                SELECT d.doc_id, v.revision, v.status, cv.validity_status, v.spec::text AS spec_json
-                FROM catalog_documents d
-                JOIN catalog_document_versions v
-                  ON d.workspace_id = v.workspace_id
-                 AND d.doc_kind = v.doc_kind
-                 AND d.doc_id = v.doc_id
-                 AND d.latest_revision = v.revision
+                SELECT DISTINCT ON (v.doc_id)
+                       v.doc_id, v.revision, v.status, cv.validity_status, v.spec::text AS spec_json
+                FROM catalog_document_versions v
                 LEFT JOIN catalog_validity cv
                   ON v.workspace_id = cv.workspace_id
                  AND v.doc_kind = cv.doc_kind
                  AND v.doc_id = cv.doc_id
                  AND v.revision = cv.revision
-                WHERE d.workspace_id = ?
-                  AND d.doc_kind = 'DATA_SOURCE'
+                WHERE v.workspace_id = ?
+                  AND v.doc_kind = 'DATA_SOURCE'
                   AND v.status = 'APPROVED'
+                ORDER BY v.doc_id, v.revision DESC
                 """)
                 .param(workspaceId)
                 .query((rs, rowNum) -> new ApprovedSourceInput(
@@ -427,15 +417,6 @@ public class CatalogAuthoringRepository {
                 .list();
 
         return new StagedInputs(policy, sources, rels);
-    }
-
-    private static String sha256Hex(String value) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
     }
 
     private record StagedInputs(

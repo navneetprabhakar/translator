@@ -1,6 +1,6 @@
 package com.translator.gateway;
 
-import com.translator.connector.PostgresReadOnlyConnector;
+import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.state.repository.ConnectionProfileRepository;
 import com.translator.state.repository.ConnectionProfileRepository.ConnectionProfile;
 import com.translator.state.repository.FeatureFlagService;
@@ -40,7 +40,7 @@ class WorkspaceControllerSecurityTest {
     private FeatureFlagService featureFlags;
 
     @MockitoBean
-    private PostgresReadOnlyConnector postgresConnector;
+    private DestinationConnectionRegistry destinationRegistry;
 
     @Test
     void rejectsUnauthenticatedRequests() throws Exception {

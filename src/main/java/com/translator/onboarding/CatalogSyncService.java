@@ -1,5 +1,6 @@
 package com.translator.onboarding;
 
+import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.WarehouseConnector;
 import com.translator.connector.WarehouseConnector.DiscoveredColumn;
 import com.translator.connector.WarehouseConnector.DiscoveredTable;
@@ -10,6 +11,7 @@ import com.translator.onboarding.CatalogSpecModels.DocStatus;
 import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
 import com.translator.state.security.ScopedTransactionExecutor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -31,20 +33,38 @@ import java.util.stream.Collectors;
 @Service
 public class CatalogSyncService {
 
-    private final WarehouseConnector postgresConnector;
+    private final DestinationConnectionRegistry destinationRegistry;
+    private final WarehouseConnector directConnector;
     private final CatalogAuthoringRepository authoringRepo;
     private final JdbcClient jdbcClient;
     private final ScopedTransactionExecutor tx;
     private final ObjectMapper objectMapper;
 
+    @Autowired
     public CatalogSyncService(
-            WarehouseConnector postgresConnector,
+            DestinationConnectionRegistry destinationRegistry,
             CatalogAuthoringRepository authoringRepo,
             JdbcClient jdbcClient,
             ScopedTransactionExecutor tx,
             ObjectMapper objectMapper
     ) {
-        this.postgresConnector = postgresConnector;
+        this.destinationRegistry = destinationRegistry;
+        this.directConnector = null;
+        this.authoringRepo = authoringRepo;
+        this.jdbcClient = jdbcClient;
+        this.tx = tx;
+        this.objectMapper = objectMapper;
+    }
+
+    public CatalogSyncService(
+            WarehouseConnector directConnector,
+            CatalogAuthoringRepository authoringRepo,
+            JdbcClient jdbcClient,
+            ScopedTransactionExecutor tx,
+            ObjectMapper objectMapper
+    ) {
+        this.destinationRegistry = null;
+        this.directConnector = directConnector;
         this.authoringRepo = authoringRepo;
         this.jdbcClient = jdbcClient;
         this.tx = tx;
@@ -52,7 +72,10 @@ public class CatalogSyncService {
     }
 
     public SyncSummary syncSchema(String workspaceId, String connectionId, String schemaPattern, String actorId) {
-        List<DiscoveredTable> tables = postgresConnector.introspectSchema(schemaPattern);
+        WarehouseConnector connector = destinationRegistry != null
+                ? destinationRegistry.resolveForDiscovery(workspaceId, connectionId)
+                : directConnector;
+        List<DiscoveredTable> tables = connector.introspectSchema(schemaPattern);
         String syncId = "sync_" + UUID.randomUUID();
         String fingerprint = Integer.toHexString(tables.hashCode());
 
@@ -95,11 +118,14 @@ public class CatalogSyncService {
 
             Optional<DataSourceSpec> existingOpt = authoringRepo.findLatestDataSource(workspaceId, sourceId);
             DataSourceSpec merged = mergeWithHumanOverlays(sourceId, fqn, table, existingOpt.orElse(null));
+            DocStatus targetStatus = (existingOpt.isPresent() && merged.rlsPolicy() != null)
+                    ? DocStatus.APPROVED
+                    : DocStatus.DRAFT;
             int rev = authoringRepo.saveDocumentVersion(
                     workspaceId,
                     DocKind.DATA_SOURCE,
                     sourceId,
-                    DocStatus.APPROVED,
+                    targetStatus,
                     merged,
                     actorId
             );

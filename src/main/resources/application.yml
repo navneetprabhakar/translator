@@ -24,14 +24,29 @@ spring:
       api-key: ${OPENAI_API_KEY:disabled-local-key}
     anthropic:
       api-key: ${ANTHROPIC_API_KEY:disabled-local-key}
+    mcp:
+      server:
+        name: governed-query-mcp
+        version: 1.0.0
+        type: SYNC
+        protocol: SSE
+        stdio: false
+        sse-endpoint: /mcp/sse
+        sse-message-endpoint: /mcp/message
 
 translator:
   security:
     dev-header-auth-enabled: ${DEV_HEADER_AUTH_ENABLED:false}
+    mcp-hmac-secret: ${MCP_HMAC_SECRET:local-dev-mcp-hmac-secret-change-in-prod}
   connector:
     postgres:
       default-timeout-seconds: 15
       max-explain-rows-warning: 1000000
+  evidence:
+    default-ttl-hours: 24
+    page-size: 500
+    preview-size: 50
+    max-export-rows: 10000
 
 management:
   endpoints:

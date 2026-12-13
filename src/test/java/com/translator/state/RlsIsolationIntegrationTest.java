@@ -128,6 +128,7 @@ class RlsIsolationIntegrationTest {
                 INSERT INTO tenant_quotas (workspace_id, tenant_id, window_key, active_queries)
                 VALUES ('ws_a', 'ten_1', '2026-12-05', 0)
                 """).update())
+                .rootCause().isInstanceOf(java.sql.SQLException.class)
                 .hasMessageContaining("row-level security policy");
     }
 

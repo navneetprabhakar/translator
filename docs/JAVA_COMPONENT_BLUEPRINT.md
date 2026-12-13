@@ -1,17 +1,22 @@
 # Java 21 Component Blueprint and Side-Project Roadmap
 
-Version: 1.0  
-Date: 2 December 2026  
-Status: Active design companion for side-project build  
+Version: 1.0.1
+
+Date: 7 December 2026
+
+Status: PostgreSQL remediation blueprint; aligned with product patch 2.1.1
+
 Companions: [Product requirements](PRD.md) | [Architecture](ARCHITECTURE.md)
 
 ---
+
+Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
 
 ## 1. Purpose and Scope
 
 - **Product goal:** Build a Java 21 multi-tenant Text-to-SQL translator and governed analytical platform. The system auto-discovers database tables, ingests business logic into RAG, fetches data from multiple sources, analyzes metrics, and runs deterministic `T0`–`T3` Root Cause Analysis (RCA).
 - **Architecture principle:** Keep deterministic Java code in control of security, query compilation, and math. Restrict LLMs to intent resolution, catalog drafting, and bounded explanation.
-- **Deployment strategy:** Start with one modular Maven application (`P1`–`P3`). Split MCP HTTP processes or add optional services (`Neo4j`, `MongoDB`, `Cypher`) only in later milestones.
+- **Deployment strategy:** Keep one modular Maven application. Complete the R0–R6 PostgreSQL remediation first. BigQuery/Databricks, MongoDB/Cypher native targets and optional Neo4j context projection are P4 tracks after the slice, independently of RCA. MongoDB/Cypher target support does not require splitting the application into services.
 
 ---
 
@@ -28,7 +33,7 @@ Companions: [Product requirements](PRD.md) | [Architecture](ARCHITECTURE.md)
 ### 2.2 Data Ingestion and Retrieval (RAG)
 - **Responsibility:** Syncs warehouse metadata (`INFORMATION_SCHEMA`, `dbt` manifests), extracts uploaded documents, and serves scoped hybrid search.
 - **Java design:**
-  - Extract text from Markdown, CSV, DOCX, and text PDFs using Apache POI and Apache PDFBox under strict file-size and page caps (skip OCR initially).
+  - First qualify TXT/Markdown ingestion. CSV dictionaries, DOCX and text PDFs remain later extraction adapters using bounded parsers such as Apache POI/PDFBox; skip OCR.
   - Store document chunks, PostgreSQL `tsvector`, and embeddings in `pgvector` via `JdbcClient`.
   - Rank results with Reciprocal Rank Fusion (RRF, `k = 60`) after filtering by `workspace_id`, `tenant_id`, and `catalog_revision`.
 - **Governance rule:** Isolate `DRAFT` AI-generated descriptions from runtime search until approved. Uploaded prose can guide intent and citations, but it cannot authorize joins or business formulas.
@@ -94,7 +99,7 @@ Companions: [Product requirements](PRD.md) | [Architecture](ARCHITECTURE.md)
 | Language & Runtime | Java 21, Spring Boot, Maven | Strong typing and thread safety fit governance and `T0`–`T3` math; slower AI prototyping than Python. |
 | AI Framework | Spring AI (`ChatClient`, MCP) | Highest technical risk; validate `returnDirect`, streaming keep-alives, and MCP maturity in a 2-day spike first. |
 | Persistence | `JdbcClient` + Flyway (no JPA) | Excellent choice; avoids ORM conflicts with PostgreSQL `FORCE ROW LEVEL SECURITY`, `SET LOCAL`, `JSONB`, and `pgvector`. |
-| State Store | PostgreSQL 16+ (local PG 18 default) | Single ACID store for relational state, JSON specs, `tsvector`, and vectors; target PG 16+ for cloud portability unless PG 18 features are required. |
+| State Store | PostgreSQL 17 for current remediation qualification | Single ACID store for relational state, JSON specs, `tsvector` and vectors; PG18 and PG16+ portability are later qualification targets, not claims established by current tests. |
 | Query Compilation | Typed Java Query-IR (primary) + `JSqlParser` (limited) | `JSqlParser` fails on complex BigQuery/Snowflake dialects and cannot parse MongoDB/Cypher. Compile dialect SQL from typed IR; use `SQLGlot` sidecar only if arbitrary multi-dialect SQL parsing is needed later. |
 | Auth & Providers | Keycloak (OIDC), OpenAI + Anthropic | Clean local auth parity; keep a narrow structured-output provider interface and test schema compliance on both models. |
 | Local Analytics | Embedded DuckDB (from `P5`) | Best fit for hermetic local analytical execution and `T0`–`T3` math verification. |
@@ -109,7 +114,7 @@ These rules resolve gaps identified during specification review and apply across
 1. **Workspace catalog (`W`) vs. Customer-specific schemas (`CAT-07`):**
    - Workspace `CatalogSnapshot` defines the canonical logical model and shared `DataSourceSpec` contracts.
    - `customer_connection_bindings` (`WT`) stores verified physical schema/table overrides, subset availability, and schema fingerprints mapped to those workspace source IDs.
-   - If a customer database uses an incompatible custom schema that cannot map onto the workspace logical sources, treat that customer catalog slice as customer-scoped (`WT`) rather than promoting private metadata into `W` scope.
+   - If a customer database uses an incompatible custom schema that cannot map onto the workspace logical sources, use a separately authorized workspace for that logical model in the first slice. General customer-scoped (`WT`) logical overlays remain future work; physical observations/mappings stay WT-private now and are never silently promoted into `W` scope.
 2. **No `"W or WT"` nullable tenant columns:**
    - Split dual-scope tables (`document_grants`, `background_jobs`, `audit_events`) into explicit workspace tables (`workspace_*`, `W` RLS) and customer tables (`tenant_*`, `WT` RLS). Every `WT` table enforces `tenant_id TEXT NOT NULL`.
 3. **Compilation without `MetricSpec` (`P3`) vs. Grain safety:**
@@ -124,15 +129,16 @@ These rules resolve gaps identified during specification review and apply across
 
 ## 5. Side-Project Build Order and Pre-P1 Spikes
 
-### Pre-P1 Verification Spikes (Complete Before Writing Production Modules)
-- **Spike 1 — Spring AI & Streaming:** Verify `ChatClient` structured JSON output, `returnDirect` tool bypass, tool interceptors, and SSE heartbeats with your exact Spring Boot / Spring AI BOM.
-- **Spike 2 — Pooled RLS:** Verify `HikariCP` + `JdbcClient` + `SET LOCAL app.workspace_id` / `app.tenant_id` under `FORCE ROW LEVEL SECURITY`, confirming connection reuse fails closed when context is absent.
+### Qualification checks retained from the pre-P1 plan
+- **Spring AI:** Qualify structured intent on the pinned BOM and both configured providers for G5. Existing stub tests do not establish provider behavior. Direct-return, tool interceptor and SSE heartbeat/protocol qualification belongs to E4 before analytical integration enablement, not the generator release.
+- **Pooled RLS (G1/G6):** Verify `HikariCP` + `JdbcClient` + `SET LOCAL app.workspace_id` / `app.tenant_id` under `FORCE ROW LEVEL SECURITY`, confirming connection reuse fails closed when context is absent.
 
-### Four-Milestone Build Roadmap
-1. **Milestone 1 — Foundation & Discovery (`P1`–`P2`):** Components `5` (PostgreSQL connector) + `2` (schema sync + parameterized `pgvector` RAG) + `8` (`JSONB` snapshot compiler).
-2. **Milestone 2 — Text-to-SQL Core (`P3`):** Components `3` (single-agent `ChatClient` orchestrator) + `4` (typed SQL `QueryContract` IR compiler for PostgreSQL, then BigQuery/Databricks).
-3. **Milestone 3 — Governed Execution & Analysis (`P5` + optional `P4`):** Components `5` (read-only `EvidenceStore` execution) + `6` (`BigDecimal` `FormulaAst` and `T1`/`T2` analyzer with DuckDB tests) + `1` (MCP HTTP server).
-4. **Milestone 4 — RCA & Expansions (`P4`/`P6`/`P7`):** Component `7` (`T0`–`T3` async RCA engine), Component `4` (`MongoDB`/`Cypher` native contracts), and optional Component `8` (`Neo4j` read-only projection).
+### Remediation-first build roadmap
+
+1. **Current milestone — PostgreSQL vertical slice (R0–R6 / P1–P3):** Resolve authorized destinations, correct the compiler, repair catalog lifecycle, complete discovery/descriptions/context, unify provider routing and pass end-to-end gates. Existing execution/agent classes do not count as completed release gates.
+2. **Core expansion — P4:** BigQuery/Databricks, MongoDB/Cypher native contracts and optional graph-context projection, with per-target qualification. This milestone is independent of RCA.
+3. **Governed QA — P5:** Enable execution, evidence/export and analytical MCP only after contract ownership, authorization, egress and evidence lifecycle gates pass. Preserve DuckDB as a fixture utility in the meantime.
+4. **RCA/readiness — P6/P7:** Build on the qualified P5 metrics/entities/records and temporal capabilities to deliver the complete investigation pipeline and operational gates. Production hosting remains deferred.
 
 ---
 
@@ -143,7 +149,7 @@ This trace shows how an ad-hoc question compiles through `DataSourceSpec` -> `Qu
 ### Input `DataSourceSpec` (Approved YAML Excerpt)
 ```yaml
 id: src_orders
-fqn: analytics.public.orders
+fqn: public.orders
 object_kind: TABLE
 rls_policy:
   mode: DIRECT_COLUMN
@@ -155,6 +161,7 @@ fields:
   - { name: customer_email, logical_type: STRING, access_policy: MASKED }
   - { name: order_total, logical_type: DECIMAL, access_policy: PUBLIC }
   - { name: status, logical_type: STRING, access_policy: PUBLIC }
+  - { name: is_deleted, logical_type: BOOLEAN, access_policy: FILTER_ONLY }
   - { name: created_at, logical_type: TIMESTAMP, access_policy: PUBLIC }
 ```
 
@@ -188,7 +195,7 @@ fields:
   "artifact_id": "qa_0195f2c5",
   "contract_id": "qc_0195f2c4",
   "dialect": "POSTGRES",
-  "query_text": "SELECT status, COUNT(*) AS order_count, SUM(order_total) AS total_sales FROM analytics.public.orders WHERE tenant_id = :sys_tenant_id AND is_deleted = FALSE AND created_at >= :p_start_ts GROUP BY status ORDER BY total_sales DESC LIMIT 100",
+  "query_text": "SELECT status, COUNT(*) AS order_count, SUM(order_total) AS total_sales FROM public.orders WHERE tenant_id = :sys_tenant_id AND is_deleted = FALSE AND created_at >= :p_start_ts GROUP BY status ORDER BY total_sales DESC LIMIT 100",
   "user_parameters": {
     "p_start_ts": { "type": "TIMESTAMP", "value": "2026-11-01T00:00:00Z" }
   },
@@ -202,3 +209,41 @@ fields:
   }
 }
 ```
+
+## 7. PostgreSQL remediation component responsibilities
+
+These are proposed Java responsibilities, not a requirement for one class per row. Keep records immutable, constructor injection, Spring JDBC and scoped transactions; avoid parallel frameworks or generic infrastructure.
+
+| Responsibility | Existing implementation to change | Required behavior | Work package |
+| --- | --- | --- | --- |
+| AuthorizationService | SecurityContextResolver, gateway controllers, query/RAG entry points | Current membership, operation/object/document grants, row claims, PII permission and uniform capability gates | R1 |
+| DestinationConnectionResolver / WarehouseConnectionRegistry | ConnectionProfileRepository, PostgresReadOnlyConnector | Separate destination pools; tenant secret refs; rotation, timeouts and no shared fallback | R1 |
+| RelationalPlan / expression validation | PostgresQueryCompiler, QueryContractModels | Oriented joins, measure grain, scan-local policies, typed parameters/grouping and deterministic SQL | R2 |
+| PostgreSQL inspection | QueryGenerationService, PostgresReadOnlyConnector | Granted EXPLAIN with real typed parameters on resolved destination | R2 |
+| Catalog publication and validity | CatalogAuthoringRepository, SemanticCompilerService | Approved head, frozen manifest, revision compare, live validity checks | R3 |
+| Discovery and proposals | CatalogSyncService, CatalogSpecModels | Exact object/index resolution, composite FKs, reviewed inference, description channels | R3/R4 |
+| Context assembly and indexing | DocumentIngestionService, HybridRagService | Versioned TXT/Markdown originals, grants, embeddings, typed dependency hydration and citations | R4 |
+| LlmRouteResolver / bounded generation | ChatModelRouter, NaturalLanguageQueryService, agent adapters | R5a provider foundation before drafting/embeddings; R5b grounded generation integration, explicit fallback and bounded calls | R5a/R5b |
+| Deterministic artifact renderer | QueryController and enabled adapters | Consistent status/interpretation/parameters/citations; no model-owned security decisions | R5 |
+| Required integration/evaluation suite | Existing unit/integration tests and new fixtures | Native PostgreSQL results, adversarial scope tests, two destinations and held-out questions | R6 |
+
+### Test and delivery rules
+
+- R0 records regressions without requiring their fixes to close G0. R1 and R2 may proceed independently; R3 uses fixture/compiler contracts. Deliver R5a provider infrastructure before R4 drafting/embeddings, then R5b integration; G6 closes the complete journey.
+- Unit tests retain fast local feedback. Required integration verification must fail when its PostgreSQL environment is unavailable; skipped Testcontainers suites cannot satisfy G6.
+- Test actual query results and access decisions, not just rendered SQL substrings, mocked controller returns or class existence.
+- Qualify both configured LLM providers separately from deterministic tests; record models/routes, prompt versions, latency and usage without sensitive payloads.
+- Keep existing V1–V4 intact; add sequential Flyway migrations and reviewed backfills. Do not reset user data as a migration strategy.
+- Use the prioritized checklist and G0–G6 definitions in the patch as the work tracker. Every item starts open; the documentation update does not mark remediation implemented.
+
+### Review revision 1 implementation constraints
+
+- ResolvedConnectionContext is metadata-only for GENERATE; lazily obtain destination credentials/handles for DISCOVER/INSPECT. New-object discovery does not require a pre-existing binding.
+- Add DISCOVER grants and issuer/subject-to-principal resolution. Existing grant tables and scoped services suffice; no policy framework is required.
+- Add minimal catalog/policy/proposal review APIs and tenant upload/binding administration in R3.8. Existing sync/publish endpoints alone cannot complete onboarding.
+- Source policy records need typed claim bindings, ordered composite lookup/join keys and explicit new-field access review. Restrict JOIN_LOOKUP to one qualified hop initially. Preserve quoted identifier components/case.
+- Keep W snapshot hashes independent of private physical bindings; record WT binding versions in query manifests. Defer a general WT logical-catalog overlay engine; use separate authorized workspaces for incompatible logical models.
+- Qualify row-preserving views only; discover other view metadata without claiming query support. Keep exact pgvector retrieval sufficient for the initial corpus.
+- Update response schema/persistence together: known invalid inspection cannot retain READY; sanitize diagnostics and enforce artifact ownership on any exposed history reads.
+- Gate the entire unfinished agent/SSE/conversation/MCP surface, not just execution calls. Implement its egress/transport repairs only before re-enablement.
+- Separate deterministic CI from opt-in real-provider release qualification. Two intent calls total cover retry/repair/fallback; drafting/indexing has a separately bounded budget.

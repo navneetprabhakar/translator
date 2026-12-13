@@ -3,7 +3,11 @@ package com.translator.state;
 import com.translator.connector.PostgresReadOnlyConnector;
 import com.translator.connector.PostgresWarehouseDialect;
 import com.translator.onboarding.CatalogAuthoringRepository;
+import com.translator.onboarding.CatalogSpecModels.AcceptedRelationship;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
+import com.translator.onboarding.CatalogSpecModels.Cardinality;
+import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
+import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
 import com.translator.onboarding.CatalogSpecModels.DocKind;
 import com.translator.onboarding.CatalogSpecModels.DocStatus;
@@ -102,6 +106,7 @@ class P2P3PostgresIntegrationTest {
                     status TEXT NOT NULL,
                     order_total NUMERIC(12, 2) NOT NULL
                 );
+                GRANT SELECT ON public.sample_orders TO translator_app;
                 INSERT INTO workspaces (workspace_id, name, status) VALUES ('ws_1', 'Commerce', 'ACTIVE');
                 INSERT INTO principals (principal_id, issuer, subject, principal_kind, display_name)
                     VALUES ('usr_1', 'http://localhost:8180/realms/translator', 'sub_1', 'HUMAN', 'Analyst');
@@ -209,6 +214,59 @@ class P2P3PostgresIntegrationTest {
 
         assertThat(artifact.status()).isEqualTo(QueryStatus.READY);
         assertThat(artifact.checks()).containsEntry("ENGINE_INSPECTION", CheckStatus.PASS);
+    }
+
+    @Test
+    void secondOrderIncreasesSalesButCannotDoubleCustomerCredit() {
+        var tenant = ctx("ten_1");
+        var compiler = new PostgresQueryCompiler(new PostgresWarehouseDialect());
+        var orders = grainSource("orders", "amount");
+        var customers = grainSource("customers", "credit");
+        var catalog = new CompiledCatalog("ws_1", "grain", new WorkspacePolicySpec("POSTGRES", true, 10, 100),
+                Map.of("orders", orders, "customers", customers),
+                List.of(new AcceptedRelationship("buyer", "orders", "customers", "INNER",
+                        "customer_id", "customer_id", Cardinality.MANY_TO_ONE)));
+        var unsafe = new StructuredQueryIntent("orders", List.of("buyer"),
+                List.of(new SelectItem("customers", "credit", AggregateOp.SUM, "total")),
+                List.of(), List.of(), List.of(), 10);
+        var rejected = compiler.compile(tenant, catalog, "pg_local", "scope", unsafe, Map.of()).artifact();
+        assertThat(rejected.status()).isEqualTo(QueryStatus.UNSUPPORTED);
+        assertThat(rejected.queryText()).isNull();
+
+        var safe = new StructuredQueryIntent("orders", List.of("buyer"), List.of(
+                // Alias intentionally collides with the input amount column.
+                new SelectItem("customers", "customer_id", AggregateOp.NONE, "amount"),
+                new SelectItem("orders", "amount", AggregateOp.SUM, "sales"),
+                new SelectItem("customers", "credit", AggregateOp.MAX, "max_credit")),
+                List.of(), List.of("amount"), List.of(), 10);
+        var query = compiler.compile(tenant, catalog, "pg_local", "scope", safe, Map.of()).artifact();
+        assertThat(query.status()).isEqualTo(QueryStatus.READY);
+        scopedTx.inTenantScope(tenant, false, () -> {
+            appClient.sql("""
+                    CREATE TEMP TABLE orders (tenant_id text, customer_id int, amount int) ON COMMIT DROP;
+                    CREATE TEMP TABLE customers (tenant_id text, customer_id int, credit int,
+                        PRIMARY KEY (tenant_id, customer_id)) ON COMMIT DROP;
+                    INSERT INTO customers VALUES ('ten_1', 1, 100), ('ten_2', 1, 999);
+                    INSERT INTO orders VALUES ('ten_1', 1, 10), ('ten_2', 1, 99);
+                    """).update();
+            for (long expected : List.of(10L, 30L)) {
+                if (expected == 30L) {
+                    appClient.sql("INSERT INTO orders VALUES ('ten_1', 1, 20)").update();
+                }
+                var result = appClient.sql(query.queryText()).param("sys_tenant_id", tenant.tenantId())
+                        .query().singleRow();
+                assertThat(result).containsEntry("sales", expected).containsEntry("max_credit", 100);
+            }
+            return null;
+        });
+    }
+
+    private static DataSourceSpec grainSource(String name, String measure) {
+        return new DataSourceSpec(name, "pg_temp." + name, "TABLE", List.of(
+                new FieldSpec("tenant_id", "text", "STRING", false, false, AccessPolicy.FILTER_ONLY, "tenant_id"),
+                new FieldSpec("customer_id", "int", "NUMBER", false, false, AccessPolicy.PUBLIC, "customer_id"),
+                new FieldSpec(measure, "int", "NUMBER", false, false, AccessPolicy.PUBLIC, measure)),
+                new RlsPolicySpec(RlsMode.DIRECT_COLUMN, "tenant_id", null, null, null), null, List.of(), null);
     }
 
     private static RequestSecurityContext ctx(String tenantId) {
