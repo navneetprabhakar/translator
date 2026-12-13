@@ -11,7 +11,7 @@ Install JDK 21 and Maven, start Docker, and run these commands from the reposito
 ```bash
 mvn -version
 mvn -B -Dtest=PostgresQueryCompilerTest test
-mvn -B -Dtest=P2P3PostgresIntegrationTest test
+mvn -B -Dtest=P2P3PostgresIntegrationTest,G3CatalogIntegrationTest,G4KnowledgeIntegrationTest test
 ```
 
 The first suite exercises SQL generation without Docker. The second uses disposable PostgreSQL 17 with pgvector and provisions its own sample data. Check that **Skipped is zero**. The [integration fixture](src/test/java/com/translator/state/P2P3PostgresIntegrationTest.java) shows the required catalog approvals, grants, mappings, document ingestion and inspection.
@@ -23,7 +23,7 @@ The first suite exercises SQL generation without Docker. The second uses disposa
 | Sum customer credit once per customer after joining orders | Refuse the unsafe sum with `UNSUPPORTED` and no SQL. The compiler cannot infer a deduplication rule. |
 | Search for a private tenant definition | Only the owning tenant sees that document. |
 
-Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3, G2, G3 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
+Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3, G2, G3, G4 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
 
 ## Run the HTTP service locally
 
@@ -42,7 +42,7 @@ In a second terminal run `curl -fsS http://localhost:8080/actuator/health`. Use 
 | `OIDC_ISSUER_URI` | Defaults to `http://localhost:8180/realms/translator`. |
 | `OIDC_AUDIENCE` | Expected audience, default `translator`. |
 | `POSTGRES_ALLOWED_HOSTS` | Comma-separated exact destination hosts. Defaults to `localhost,127.0.0.1`. Remote URLs require `?sslmode=verify-full`. Other driver options are refused. |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Only needed for model-backed workflows. The ask endpoint uses the first configured chat model. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Spring starter settings alone do not authorize calls. The governed adapters use the scoped references below. |
 
 **Compose starts infrastructure only.** It does not import a Keycloak realm, seed a workspace, approve catalog entries or provision a warehouse. The quickstart tests above work from an empty checkout. For the HTTP walkthrough, provision a local OIDC user with the claims below. After Flyway has run, seed the disposable Compose database with that user’s subject. This creates a demo workspace, memberships, feature flags, a local read-only role, sample tables and a connection. Use only on a fresh development database.
 
@@ -186,22 +186,61 @@ The equivalent single filter is `{"column":"status","op":"IN","value":["paid","s
 
 The server owns `sys_tenant_id` and `sys_claim_*`. Do not send scope fields in the request. Set `inspectEngine` to true to request PostgreSQL `EXPLAIN`. Check `checks.ENGINE_INSPECTION` separately. A valid plan does not prove a business calculation is correct.
 
+### Resolve an object and propose relationships
+
+Give the steward DISCOVER on the exact owning tables first. For example, add both `public.sample_orders` and `public.sample_lines` to the grant in the local walkthrough.
+
+```bash
+CONN="$WS/connections/pg_local"
+api -G "$CONN/resolve" --data-urlencode 'name=public.sample_orders_pkey'
+api "$CONN/relationships" -d '{"orders":"public.sample_orders","lines":"public.sample_lines"}'
+```
+
+An unqualified name with several permitted matches returns `CLARIFICATION_REQUIRED`. An index resolves to its table. For identifiers containing dots, use component quotes such as `public."Order.History"`. A view can be inspected but cannot be bound in this slice.
+
+The local fixture has no declared FK and may produce an empty list. The [G4 fixture](src/test/java/com/translator/query/G4KnowledgeIntegrationTest.java) covers ordered composite foreign keys and a conservative name/type inference rule. Review the evidence, then PUT the chosen candidate's `spec` into `/catalog/documents/RELATIONSHIP/{proposalId}` using logical IDs matching the published sources. Follow the usual review, publish and bind flow. A uniqueness claim must cover a full primary key on the unique side.
+
+### Enable model-backed features explicitly
+
+V8 defaults all AI features to disabled. The local fixture still supports discovery, structured compilation and lexical search. Live requests can incur provider charges. The [deterministic test setup](src/test/java/com/translator/query/CatalogFixture.java) demonstrates the policy rows without making paid calls.
+
+| Task and primary route ID | Required flags | Additional setup |
+| --- | --- | --- |
+| `INTENT` | `ai.intent` and provider flag | Authorized catalog binding and RAG search |
+| `DESCRIPTION` | `ai.description` and provider flag | Approved PUBLIC field and GENERATE access |
+| `EMBEDDING` | `ai.embedding` and `ai.openai` | One active L2 embedding profile matching provider, model and output dimensions |
+
+1. Use `POST /admin/providers` under the workspace URL to register OPENAI at `https://api.openai.com/v1` or ANTHROPIC at `https://api.anthropic.com`. Enable the corresponding `ai.openai` or `ai.anthropic` feature and task feature in workspace policy. Tenant restrictions still apply.
+2. Provision an enabled `tenant_provider_credentials` row for the current workspace, tenant and provider. The local adapter accepts an environment reference such as `env:TRANSLATOR_AI_DEMO_OPENAI`. Set the variable in the service process. Keep actual keys out of routes, HTTP requests and SQL scripts. Credentials, feature rows and embedding profiles currently require administrative provisioning.
+3. Use `POST /admin/llm-routes` with `routeId` and `taskKind` from the table, an enabled `providerId`, an approved `modelId`, `deadlineSeconds` from 1 to 60 and `active: true`. The newest version must be active. For chat, optional `fallbackRoute` must identify another active route for the same task with its exact version, for example `backup@1`. No fallback chains or embedding fallback.
+
+To draft a column explanation after binding, run the following request.
+
+```bash
+api -X POST "$CONN/descriptions?source=src_public_sample_orders&field=status&expectedRevision=0"
+api "$WS/catalog/documents"
+```
+
+The service uses reviewed logical field metadata and human notes from the active snapshot. It stores a separate AI draft, uncertainties and provenance. The response gives the draft revision. Review it through the document API before publication.
+
 ### Add a business definition and ask a question
 
-Workspace uploads require `STEWARD` or `WORKSPACE_ADMIN`. New documents grant search access to their creator. Other readers need explicit entries in `workspace_document_grants` or `tenant_document_grants`. This endpoint accepts text in JSON, not a binary attachment.
+Workspace uploads require `STEWARD` or `WORKSPACE_ADMIN`. New documents grant search access to their creator. Other readers need explicit entries in `workspace_document_grants` or `tenant_document_grants`. Send UTF-8 text in JSON using `text/plain` or `text/markdown` up to 20 MiB. Only the owner can update an existing document. V9 stores the original text with each new version. Legacy chunks retain their original references.
 
 ```bash
 api "$WS/documents" -d '{
   "documentId":"sales_terms", "title":"Gross sales", "mediaType":"text/markdown",
   "text":"Gross sales means SUM(order_total) from src_public_sample_orders before refunds. Group by status."
 }'
+# Optional after enabling embeddings. Repeat while the response has more=true.
+# api -X POST "$WS/documents/sales_terms/index"
 api "$WS/rag/search" -d '{"query":"gross sales","limit":5}'
 api "$WS/queries/ask" -d '{
   "connectionId":"pg_local", "question":"Show gross sales by status.", "inspectEngine":false
 }'
 ```
 
-Treat the English question as an example. The model can return a different interpretation or fail to find sufficient context. Review the retrieved definition before using model output. Retrieval currently uses aliases and PostgreSQL full-text search. A document can guide interpretation but cannot grant access or approve a join.
+Treat the English question as an example. The model can return a different interpretation or fail to find sufficient context. Review the retrieved definition before using model output. Search returns an object with `mode`, `profile` and `hits`. Clients that previously consumed an array should read `hits`. Without a compatible authorized index the mode is `LEXICAL_ONLY`. With one, `HYBRID` combines exact names, PostgreSQL text ranking and pgvector cosine ranking. Indexing handles up to 16 chunks per call. Reindex after a route, model, dimension or profile change. Private uploads use `POST /tenant/documents/{id}/index`. A document can guide interpretation but cannot grant access or approve a join.
 
 | Result | What to do |
 | --- | --- |
@@ -221,6 +260,6 @@ Treat the English question as an example. The model can return a different inter
 
 ## Scope and references
 
-The default service disables analytical routes and MCP. The optional MCP integration uses the verified JWT context only. Standalone signed context headers are no longer accepted. DuckDB evidence tests, agent orchestration and MCP remain experimental. Graph-backed retrieval, additional production dialects, inferred relationships and automated column descriptions remain planned. See the [remediation checklist](docs/POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md), [PRD](docs/PRD.md), [architecture](docs/ARCHITECTURE.md) and [Java component blueprint](docs/JAVA_COMPONENT_BLUEPRINT.md).
+The default service disables analytical routes and MCP. The optional MCP integration uses the verified JWT context only. Standalone signed context headers are no longer accepted. DuckDB evidence tests, agent orchestration and MCP remain experimental. Graph-backed retrieval and additional production dialects remain planned. Live chat model qualification belongs to G5 and G6. See the [remediation checklist](docs/POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md), [PRD](docs/PRD.md), [architecture](docs/ARCHITECTURE.md) and [Java component blueprint](docs/JAVA_COMPONENT_BLUEPRINT.md).
 
 Maintainer — navneet.prabhakar

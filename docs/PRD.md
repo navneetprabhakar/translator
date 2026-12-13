@@ -19,6 +19,8 @@ G2 covers PostgreSQL generation with reviewed tenant and claim rules, composite 
 
 G3 lets stewards discover authorized PostgreSQL tables, draft logical sources with explicit field and row policies, review exact revisions of sources, descriptions and relationships, and publish a consistent catalog. Workspace admins bind the published revision separately for each tenant. New warehouse columns remain unavailable until reviewed. The [local walkthrough](../README.md#publish-and-bind-the-local-sample) starts after identity and connection provisioning.
 
+G4 adds exact table, view and index lookup, reviewed relationship suggestions and draft column explanations. The workspace catalog remains the authority for fields, access and joins. Versioned business definitions provide context and citations. Search reports HYBRID or LEXICAL_ONLY. Unsupported meaning and detected conflicts require clarification. AI features are opt-in and require active tenant credentials.
+
 ## 1 Product purpose and release boundary
 
 Build the originally requested multi-language query generator with default document-backed RAG, optional graph-backed context, auto-discovery and generated field descriptions. Apply the reference system's governance principles to this core. Metric/entity/record QA and T0–T3 RCA remain planned, separately enabled extensions; they are not prerequisites for generating a query. Models resolve intent against grounded knowledge; server code owns binding, authorization, supported transformations and validation. Numerical answers and RCA require the execution/evidence extension.

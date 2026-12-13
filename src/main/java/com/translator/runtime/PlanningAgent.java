@@ -72,7 +72,7 @@ public class PlanningAgent {
         String scopeId = "pl_" + UUID.randomUUID();
         ResolvedAgentRuntime runtime = configCache.resolve(ctx.workspaceId(), AgentRole.PLANNING);
         AgentConfigRecord config = runtime.config();
-        RoutedClient routed = modelRouter.resolveClient(runtime);
+        RoutedClient routed = modelRouter.resolveClient(ctx,runtime);
 
         List<RetrievedHit> collectedHits = new ArrayList<>();
         ToolCallback ragTool = FunctionToolCallback.builder(

@@ -50,7 +50,13 @@ public class CatalogAuthoringRepository {
         this.objectMapper = objectMapper;
     }
 
-    public record Description(String sourceId, String field, String channel, String text) {}
+    public record Description(String sourceId, String field, String channel, String text, List<String> unknowns,
+                              List<String> sourceRefs, String route, String model, String promptVersion,
+                              String catalogRevision, String contextHash) {
+        public Description(String sourceId,String field,String channel,String text) {
+            this(sourceId,field,channel,text,List.of(),List.of(),null,null,null,null,null);
+        }
+    }
     public record Revision(DocKind kind, String id, int revision, String hash, String validity) {}
     public record Document(DocKind kind, String id, int revision, String status, Integer approvedRevision, String validity,
                            JsonNode spec) {}
@@ -84,6 +90,19 @@ public class CatalogAuthoringRepository {
                 """).param(kind==null).param(kind==null ? "" : kind.name()).param(id)
                 .query((rs,n) -> new Document(DocKind.valueOf(rs.getString(1)),rs.getString(2),rs.getInt(3),
                         rs.getString(4),rs.getObject(5,Integer.class),rs.getString(6),objectMapper.readTree(rs.getString(7)))).list());
+    }
+
+    public record Note(String id,int revision,String text) {}
+
+    public List<Note> reviewedNotes(String workspace,String catalog,String source,String field) {
+        return tx.inWorkspaceScope(workspace,true, () -> jdbcClient.sql("""
+                SELECT d.doc_id,d.revision,v.spec->>'text' FROM catalog_snapshot_documents d
+                JOIN catalog_document_versions v USING(workspace_id,doc_kind,doc_id,revision)
+                JOIN valid_catalog_head h ON h.workspace_id=d.workspace_id AND h.active_revision=d.catalog_revision
+                WHERE d.catalog_revision=? AND d.doc_kind='DESCRIPTION' AND v.spec->>'channel'='HUMAN'
+                  AND v.spec->>'sourceId'=? AND v.spec->>'field'=? ORDER BY d.doc_id LIMIT 5
+                """).param(catalog).param(source).param(field)
+                .query((rs,n) -> new Note(rs.getString(1),rs.getInt(2),rs.getString(3))).list());
     }
 
     public List<Map<String,Object>> builds(String workspace) {

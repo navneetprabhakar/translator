@@ -64,7 +64,7 @@ public class CatalogSyncService {
             var result = destinationRegistry.discover(ctx, connectionId, schemaPattern);
             return tx.inTenantScope(ctx, false, () -> {
                 var observations = new TreeMap<String, DiscoveredTable>();
-                result.tables().forEach(t -> observations.put(t.schema() + "." + t.tableName(), t));
+                result.tables().forEach(t -> observations.put(t.objectName().toString(), t));
                 result.missing().forEach(name -> observations.put(name, null));
                 var previous = jdbcClient.sql("""
                         SELECT fqn,object_hash FROM latest_observations WHERE connection_id=? AND fqn=ANY(?)
@@ -82,7 +82,9 @@ public class CatalogSyncService {
                     String id = "obs_" + ContentHash.sha256Hex(objectMapper.writeValueAsString(List.of(
                             ctx.workspaceId(), ctx.tenantId(), connectionId, name)));
                     String payload = objectMapper.writeValueAsString(table);
-                    String hash = ContentHash.sha256Hex(payload);
+                    // Accessibility of related objects may vary by steward. Fingerprint the table contract only.
+                    String hash = ContentHash.sha256Hex(table==null ? "dropped" :
+                            objectMapper.writeValueAsString(new TableContract(table.schema(),table.tableName(),table.tableType(),table.columns())));
                     if (previous.containsKey(name) && !hash.equals(previous.get(name))) changed++;
                     jdbcClient.sql("""
                             INSERT INTO schema_observations(workspace_id,tenant_id,sync_id,source_id,fqn,
@@ -109,6 +111,9 @@ public class CatalogSyncService {
             throw ex;
         }
     }
+
+    // Preserve the V7 JSON fingerprint across upgrades and changes to index visibility.
+    private record TableContract(String schema,String tableName,String tableType,List<DiscoveredColumn> columns) {}
 
     public record BindingRequest(int expectedVersion, String catalogRevision, Map<String,String> mappings) {}
 

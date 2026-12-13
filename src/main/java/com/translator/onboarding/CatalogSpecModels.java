@@ -117,6 +117,8 @@ public final class CatalogSpecModels {
 
     public record JoinKey(String leftColumn, String rightColumn) {}
 
+    public record Evidence(String origin,double confidence,String reason,List<String> unknowns) {}
+
     public record AcceptedRelationship(
             String proposalId,
             String leftSourceId,
@@ -125,8 +127,14 @@ public final class CatalogSpecModels {
             String leftColumn,
             String rightColumn,
             Cardinality cardinality,
-            List<JoinKey> additionalKeys
+            List<JoinKey> additionalKeys,
+            Evidence evidence
     ) {
+        public AcceptedRelationship(String proposalId,String leftSourceId,String rightSourceId,String joinType,
+                                    String leftColumn,String rightColumn,Cardinality cardinality,List<JoinKey> additionalKeys) {
+            this(proposalId,leftSourceId,rightSourceId,joinType,leftColumn,rightColumn,cardinality,additionalKeys,null);
+        }
+
         public AcceptedRelationship(String proposalId, String leftSourceId, String rightSourceId, String joinType,
                                     String leftColumn, String rightColumn, Cardinality cardinality) {
             this(proposalId, leftSourceId, rightSourceId, joinType, leftColumn, rightColumn, cardinality, List.of());

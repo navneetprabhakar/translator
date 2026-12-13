@@ -8,6 +8,7 @@ import com.translator.onboarding.CatalogAuthoringRepository;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
 import com.translator.query.PostgresQueryCompiler.CompilationOutcome;
 import com.translator.query.QueryContractModels.CheckStatus;
+import com.translator.query.QueryContractModels.Citation;
 import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.QueryContract;
 import com.translator.query.QueryContractModels.QueryStatus;
@@ -70,6 +71,8 @@ public class QueryGenerationService {
         var binding = destinationRegistry.authorize(context, connectionId, inspect);
         var catalog = catalogRepo.loadActiveSnapshot(context.workspaceId())
                 .filter(snapshot -> snapshot.catalogRevision().equals(binding.catalogRevision()))
+                .filter(snapshot -> snapshot.relationships().stream().allMatch(r ->
+                        com.translator.onboarding.CatalogRules.verifiedGrain(r,snapshot.sources())))
                 .orElseThrow(() -> new AccessDeniedException("Catalog unavailable"));
         return new Pin(catalog,binding,inspect);
     }
@@ -86,6 +89,11 @@ public class QueryGenerationService {
 
     QueryArtifact generate(RequestSecurityContext context, String connectionId,
                            StructuredQueryIntent intent, boolean inspectEngine, Pin pin) {
+        return generate(context,connectionId,intent,inspectEngine,pin,Map.of(),List.of());
+    }
+
+    QueryArtifact generate(RequestSecurityContext context,String connectionId,StructuredQueryIntent intent,
+                           boolean inspectEngine,Pin pin,Map<String,Object> manifest,List<Citation> citations) {
         String scopeId = "scp_" + UUID.randomUUID();
         var binding = pin.binding();
         var catalog = pin.catalog();
@@ -97,7 +105,18 @@ public class QueryGenerationService {
         QueryArtifact finalArtifact = maybeInspectEngine(context, connectionId, outcome, inspectEngine, inspect, binding);
 
         recheck(context,connectionId,pin);
-        persistContractAndArtifact(context, outcome.contract(), finalArtifact, binding);
+        if (!manifest.isEmpty()) {
+            var a=finalArtifact;
+            var refs=new java.util.LinkedHashSet<>(a.citations());
+            if (a.status()==QueryStatus.READY) {
+                refs.addAll(citations);
+                for (String join:intent.joinProposalIds()) refs.add(new Citation("RELATIONSHIP",join));
+            }
+            finalArtifact=new QueryArtifact(a.artifactId(),a.contractId(),a.status(),a.catalogRevision(),a.dialect(),
+                    a.queryText(),a.userParameters(),a.reservedSecurityParameters(),List.copyOf(refs),a.checks(),
+                    intent==null ? "Clarify the question or review the available definitions" : a.reason());
+        }
+        persistContractAndArtifact(context, outcome.contract(), finalArtifact, binding,manifest);
         return finalArtifact;
     }
 
@@ -151,7 +170,7 @@ public class QueryGenerationService {
     private void persistContractAndArtifact(
             RequestSecurityContext context,
             QueryContract contract,
-            QueryArtifact artifact, Binding binding
+            QueryArtifact artifact, Binding binding, Map<String,Object> manifest
     ) {
         String contractJson = objectMapper.writeValueAsString(artifact.status() == QueryStatus.READY
                 ? contract : Map.of("contractId", contract.contractId(), "scopeId", contract.scopeId()));
@@ -178,8 +197,8 @@ public class QueryGenerationService {
             jdbcClient.sql("""
                     INSERT INTO query_contracts (
                         workspace_id, tenant_id, contract_id, scope_id, catalog_revision,
-                        connection_id, language_family, dialect, binding_version, unmasked_sources, contract_json, checks_json, operator_version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), 'postgres-v2')
+                        connection_id, language_family, dialect, binding_version, unmasked_sources, contract_json, checks_json, operator_version, context_manifest
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), 'postgres-v2',?::jsonb)
                     """)
                     .param(context.workspaceId())
                     .param(context.tenantId())
@@ -192,7 +211,7 @@ public class QueryGenerationService {
                     .param(binding.version())
                     .param(contract.sourceIds().stream().filter(binding.unmasked()::contains).toArray(String[]::new))
                     .param(contractJson)
-                    .param(checksJson)
+                    .param(checksJson).param(objectMapper.writeValueAsString(manifest))
                     .update();
 
             jdbcClient.sql("""

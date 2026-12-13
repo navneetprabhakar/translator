@@ -44,6 +44,7 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
 
     List<DiscoveredTable> introspectAllowed(String schemaPattern, List<String> names) {
         String effectivePattern = (schemaPattern == null || schemaPattern.isBlank()) ? "public" : schemaPattern;
+        var allowed=names.stream().map(ObjectName::parse).toList();
         List<ColumnRow> rows = jdbcClient.sql("""
                 SELECT
                     t.table_schema,
@@ -64,14 +65,17 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
                  AND t.table_name = c.table_name
                 JOIN pg_catalog.pg_attribute a
                   ON a.attrelid=to_regclass(format('%I.%I',t.table_schema,t.table_name)) AND a.attname=c.column_name
-                WHERE t.table_schema LIKE ?
+                WHERE (? OR t.table_schema LIKE ?)
                   AND has_table_privilege(format('%I.%I',t.table_schema,t.table_name),'SELECT')
                   AND has_schema_privilege(t.table_schema,'USAGE')
-                  AND (? OR t.table_schema || '.' || t.table_name = ANY (?))
+                  AND (? OR (t.table_schema,t.table_name) IN
+                      (SELECT * FROM unnest(?::text[],?::text[])))
                   AND t.table_schema NOT IN ('pg_catalog', 'information_schema')
                 ORDER BY t.table_schema, t.table_name, c.ordinal_position
                 """)
-                .param(effectivePattern).param(names.isEmpty()).param(names.toArray(String[]::new))
+                .param(!names.isEmpty()).param(effectivePattern).param(names.isEmpty())
+                .param(allowed.stream().map(ObjectName::schema).toArray(String[]::new))
+                .param(allowed.stream().map(ObjectName::name).toArray(String[]::new))
                 .query((rs, rowNum) -> new ColumnRow(
                         rs.getString("table_schema"),
                         rs.getString("table_name"),
@@ -83,27 +87,68 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
                 ))
                 .list();
 
-        Map<String, TableAcc> grouped = new LinkedHashMap<>();
+        Map<ObjectName, TableAcc> grouped = new LinkedHashMap<>();
         for (ColumnRow row : rows) {
-            String key = row.schema() + "." + row.tableName();
+            var key = new ObjectName(row.schema(),row.tableName());
             TableAcc acc = grouped.computeIfAbsent(key, ignored ->
                     new TableAcc(row.schema(), row.tableName(), row.tableType(), new ArrayList<>()));
             acc.columns().add(new DiscoveredColumn(row.columnName(), row.dataType(), row.nullable(), row.keyPosition()!=null,
                     row.declaredType(),row.keyPosition(),row.nativeDescription()));
         }
-        return grouped.values().stream()
-                .map(acc -> new DiscoveredTable(acc.schema(), acc.tableName(), acc.tableType(), List.copyOf(acc.columns())))
-                .toList();
+        if (grouped.isEmpty()) return List.of();
+        String[] schemas=grouped.keySet().stream().map(ObjectName::schema).toArray(String[]::new);
+        String[] tables=grouped.keySet().stream().map(ObjectName::name).toArray(String[]::new);
+        String visible="""
+                WITH visible AS (SELECT c.oid,n.nspname,c.relname FROM pg_class c
+                    JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE (n.nspname,c.relname) IN (SELECT * FROM unnest(?::text[],?::text[])))
+                """;
+        var indexes=jdbcClient.sql(visible+"""
+                SELECT v.nspname,v.relname,i.relname FROM visible v JOIN pg_index x ON x.indrelid=v.oid
+                JOIN pg_class i ON i.oid=x.indexrelid WHERE x.indisvalid ORDER BY i.relname
+                """).param(schemas).param(tables).query(rs -> {
+                    Map<ObjectName,List<String>> result=new LinkedHashMap<>();
+                    while (rs.next()) result.computeIfAbsent(new ObjectName(rs.getString(1),rs.getString(2)),
+                            ignored -> new ArrayList<>()).add(rs.getString(3));
+                    return result;
+                });
+        var keys=jdbcClient.sql(visible+"""
+                SELECT l.nspname,l.relname,f.conname,r.nspname,r.relname,f.convalidated,
+                  array_agg(a.attname::text ORDER BY k.pos),array_agg(b.attname::text ORDER BY k.pos),
+                  (SELECT count(*)>0 AND bool_and(t.tgenabled IN ('O','A')) FROM pg_trigger t
+                   WHERE t.tgconstraint=f.oid)
+                FROM pg_constraint f JOIN visible l ON l.oid=f.conrelid JOIN visible r ON r.oid=f.confrelid
+                CROSS JOIN LATERAL unnest(f.conkey,f.confkey) WITH ORDINALITY k(src,dst,pos)
+                JOIN pg_attribute a ON a.attrelid=l.oid AND a.attnum=k.src
+                JOIN pg_attribute b ON b.attrelid=r.oid AND b.attnum=k.dst
+                WHERE f.contype='f' GROUP BY 1,2,3,4,5,6,f.oid ORDER BY 1,2,3
+                """).param(schemas).param(tables).query(rs -> {
+                    Map<ObjectName,List<ForeignKey>> result=new LinkedHashMap<>();
+                    while (rs.next()) {
+                        var fk=new ForeignKey(rs.getString(3),new ObjectName(rs.getString(4),rs.getString(5)),
+                                List.of((String[])rs.getArray(7).getArray()),List.of((String[])rs.getArray(8).getArray()),
+                                rs.getBoolean(6),rs.getBoolean(9));
+                        result.computeIfAbsent(new ObjectName(rs.getString(1),rs.getString(2)),ignored -> new ArrayList<>()).add(fk);
+                    }
+                    return result;
+                });
+        return grouped.entrySet().stream().map(entry -> {
+            var acc=entry.getValue();
+            return new DiscoveredTable(acc.schema(),acc.tableName(),acc.tableType(),List.copyOf(acc.columns()),
+                    indexes.getOrDefault(entry.getKey(),List.of()),keys.getOrDefault(entry.getKey(),List.of()));
+        }).toList();
     }
 
     // An object hidden from information_schema is not evidence of a drop.
     List<String> confirmedMissing(List<String> requested) {
+        var names=requested.stream().map(ObjectName::parse).toList();
         return jdbcClient.sql("""
-                SELECT name FROM unnest(?::text[]) names(name)
+                SELECT s,t FROM unnest(?::text[],?::text[]) names(s,t)
                 WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
-                    ON n.oid=c.relnamespace WHERE n.nspname=split_part(name,'.',1)
-                    AND c.relname=split_part(name,'.',2))
-                """).param(requested.toArray(String[]::new)).query(String.class).list();
+                    ON n.oid=c.relnamespace WHERE n.nspname=s AND c.relname=t)
+                """).param(names.stream().map(ObjectName::schema).toArray(String[]::new))
+                .param(names.stream().map(ObjectName::name).toArray(String[]::new))
+                .query((rs,n) -> new ObjectName(rs.getString(1),rs.getString(2)).toString()).list();
     }
 
     @Override

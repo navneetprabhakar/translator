@@ -419,14 +419,8 @@ public class PostgresQueryCompiler {
 
     private String resolvePhysicalTable(DataSourceSpec source, Map<String, String> overrides) {
         String rawFqn = overrides.get(source.id());
-        String[] parts = rawFqn.split("\\.");
-        if (parts.length == 2) {
-            return dialect.qualifyTable(parts[0], parts[1]);
-        }
-        if (parts.length == 3) {
-            return dialect.quoteIdentifier(parts[0]) + "." + dialect.quoteIdentifier(parts[1]) + "." + dialect.quoteIdentifier(parts[2]);
-        }
-        return dialect.quoteIdentifier(rawFqn);
+        return com.translator.connector.ObjectName.parts(rawFqn).stream().map(dialect::quoteIdentifier)
+                .collect(java.util.stream.Collectors.joining("."));
     }
 
     private record CompilationAttempt(

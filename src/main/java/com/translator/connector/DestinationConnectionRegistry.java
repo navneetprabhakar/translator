@@ -128,15 +128,16 @@ public class DestinationConnectionRegistry implements AutoCloseable {
                           AND tm.tenant_id=g.tenant_id AND tm.principal_id=g.principal_id AND tm.status='ACTIVE')
                     """).param(ctx.workspaceId()).param(ctx.tenantId()).param(connectionId).param(ctx.principalId())
                     .param(ctx.policyRevision()).query(String.class).list().stream()
-                    .filter(postgresDialect::validTableMapping).filter(n -> n.startsWith(schema + ".")).toList());
-            if (names.isEmpty()) throw new AccessDeniedException("No discovery grant");
+                    .filter(postgresDialect::validTableMapping).map(ObjectName::parse)
+                    .filter(n -> schema==null || n.schema().equals(schema)).map(ObjectName::toString).distinct().sorted().toList());
+            if (names.isEmpty() || names.size()>500) throw new AccessDeniedException("No discovery grant");
             var scope = new Scope(ctx.workspaceId(), null, connectionId);
             synchronized (lock(scope)) {
                 var profile = requireActivePostgresProfile(ctx.workspaceId(), connectionId);
                 var connector = resolve(scope, null, profile);
                 var tables = connector.introspectAllowed(schema, names);
                 var unseen = new java.util.ArrayList<>(names);
-                tables.forEach(table -> unseen.remove(table.schema() + "." + table.tableName()));
+                tables.forEach(table -> unseen.remove(table.objectName().toString()));
                 return new Discovery(tables, ContentHash.sha256Hex(profile.endpointUri()), names,
                         unseen.isEmpty() ? List.of() : connector.confirmedMissing(unseen));
             }

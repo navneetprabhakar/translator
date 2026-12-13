@@ -106,6 +106,7 @@ public class SemanticCompilerService {
         for (AcceptedRelationship rel : sortedRels) {
             if (!proposals.add(rel.proposalId())) errors.add("Duplicate proposal " + rel.proposalId());
             try {
+                if (!CatalogRules.verifiedGrain(rel,validSources)) errors.add("Unverified join grain: "+rel.proposalId());
                 CatalogRules.validateJoin(rel, validSources.get(rel.leftSourceId()), validSources.get(rel.rightSourceId()));
             } catch (IllegalArgumentException ex) {
                 errors.add(rel.proposalId() + " " + ex.getMessage());

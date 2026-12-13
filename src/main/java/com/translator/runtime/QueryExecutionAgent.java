@@ -68,7 +68,7 @@ public class QueryExecutionAgent {
         long start = System.currentTimeMillis();
         ResolvedAgentRuntime runtime = configCache.resolve(ctx.workspaceId(), AgentRole.QUERY_EXECUTION);
         AgentConfigRecord config = runtime.config();
-        RoutedClient routed = modelRouter.resolveClient(runtime);
+        RoutedClient routed = modelRouter.resolveClient(ctx,runtime);
 
         String ragContext = ragHits.stream()
                 .map(h -> "[" + h.scopeKind() + ":" + h.itemId() + "] " + h.title() + " -> " + h.snippet())

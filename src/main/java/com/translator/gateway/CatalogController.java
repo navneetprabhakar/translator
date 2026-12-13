@@ -6,7 +6,6 @@ import com.translator.onboarding.CatalogSyncService;
 import com.translator.onboarding.SemanticCompilerService.CompilationResult;
 import com.translator.rag.DocumentIngestionService.IngestResult;
 import com.translator.rag.DocumentIngestionService;
-import com.translator.rag.HybridRagService.RetrievedHit;
 import com.translator.rag.HybridRagService;
 import com.translator.state.security.RequestSecurityContext;
 import jakarta.validation.Valid;
@@ -162,14 +161,14 @@ public class CatalogController {
     }
 
     @PostMapping("/rag/search")
-    public List<RetrievedHit> searchScoped(
+    public HybridRagService.Search searchScoped(
             @PathVariable String workspaceId,
             @Valid @RequestBody SearchRequest request,
             Authentication authentication
     ) {
         RequestSecurityContext ctx = requireWorkspaceAccess(authentication, workspaceId);
         int limit = request.limit() != null ? request.limit() : 10;
-        return ragService.searchScoped(ctx, request.query(), limit);
+        return ragService.search(ctx, request.query(), limit,null,null,com.translator.provider.ProviderGateway.deadline());
     }
 
     private RequestSecurityContext requireStewardOrAdmin(Authentication authentication, String workspaceId) {

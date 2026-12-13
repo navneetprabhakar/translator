@@ -24,8 +24,18 @@ public interface WarehouseConnector {
             String schema,
             String tableName,
             String tableType,
-            List<DiscoveredColumn> columns
+            List<DiscoveredColumn> columns,
+            List<String> indexes,
+            List<ForeignKey> foreignKeys
     ) {
+        public DiscoveredTable(String schema,String tableName,String tableType,List<DiscoveredColumn> columns) {
+            this(schema,tableName,tableType,columns,List.of(),List.of());
+        }
+        public ObjectName objectName() { return new ObjectName(schema,tableName); }
+    }
+
+    record ForeignKey(String constraintName, ObjectName target, List<String> localColumns,
+                      List<String> targetColumns, boolean validated, boolean enforced) {
     }
 
     record DiscoveredColumn(

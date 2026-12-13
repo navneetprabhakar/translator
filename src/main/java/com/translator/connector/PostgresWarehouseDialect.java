@@ -18,8 +18,12 @@ public class PostgresWarehouseDialect implements WarehouseDialect {
     }
 
     public boolean validTableMapping(String name) {
-        String[] parts = name.split("\\.", -1);
-        return parts.length == 2 && validOutputAlias(parts[0]) && validOutputAlias(parts[1]);
+        try {
+            ObjectName.parse(name);
+            return true;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     public boolean validOutputAlias(String alias) {
@@ -29,7 +33,7 @@ public class PostgresWarehouseDialect implements WarehouseDialect {
 
     @Override
     public String quoteIdentifier(String identifier) {
-        if (identifier == null || !SAFE_IDENTIFIER.matcher(identifier).matches()) {
+        if (identifier == null || identifier.isBlank() || !identifier.matches("[A-Za-z0-9_.$ ]{1,63}")) {
             throw new IllegalArgumentException("Invalid SQL identifier: " + identifier);
         }
         return "\"" + identifier + "\"";

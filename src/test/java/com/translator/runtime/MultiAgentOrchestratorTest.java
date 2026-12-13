@@ -26,7 +26,7 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
-import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.ai.chat.client.ChatClient;
 
 import java.time.Instant;
 import java.util.List;
@@ -105,9 +105,9 @@ class MultiAgentOrchestratorTest {
             }
         };
 
-        StaticListableBeanFactory beanFactory = new StaticListableBeanFactory();
-        beanFactory.addBean("stubChatModel", stubModel);
-        ChatModelRouter router = new ChatModelRouter(beanFactory.getBeanProvider(ChatModel.class));
+        ChatModelRouter router = mock(ChatModelRouter.class);
+        when(router.resolveClient(any(),any())).thenReturn(new ChatModelRouter.RoutedClient(
+                ChatClient.builder(stubModel).build(),"fixture","fixture"));
 
         AgentAdminRepository adminRepo = mock(AgentAdminRepository.class);
         ToolAllowlistPolicy policy = new ToolAllowlistPolicy();
@@ -191,9 +191,9 @@ class MultiAgentOrchestratorTest {
             }
         };
 
-        StaticListableBeanFactory beanFactory = new StaticListableBeanFactory();
-        beanFactory.addBean("stubModel", orchOnlyModel);
-        ChatModelRouter router = new ChatModelRouter(beanFactory.getBeanProvider(ChatModel.class));
+        ChatModelRouter router = mock(ChatModelRouter.class);
+        when(router.resolveClient(any(),any())).thenReturn(new ChatModelRouter.RoutedClient(
+                ChatClient.builder(orchOnlyModel).build(),"fixture","fixture"));
 
         AgentConfigCacheService cache = new AgentConfigCacheService(mock(AgentAdminRepository.class), new ToolAllowlistPolicy());
         ConversationMemoryRepository memoryRepo = mock(ConversationMemoryRepository.class);

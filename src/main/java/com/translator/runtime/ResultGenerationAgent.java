@@ -53,7 +53,7 @@ public class ResultGenerationAgent {
         }
 
         try {
-            RoutedClient routed = modelRouter.resolveClient(runtime);
+            RoutedClient routed = modelRouter.resolveClient(ctx,runtime);
             ReviewOutput output = routed.chatClient().prompt()
                     .system(config.systemPrompt())
                     .user("""

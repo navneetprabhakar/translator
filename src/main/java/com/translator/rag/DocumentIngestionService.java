@@ -7,9 +7,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 
 /**
  * Bounded document ingestion service for shared workspace documents (W)
@@ -40,16 +41,20 @@ public class DocumentIngestionService {
             String mediaType,
             String rawText
     ) {
+        validate(mediaType,rawText);
         List<String> chunks = chunkText(rawText, DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS);
         String contentHash = ContentHash.sha256Hex(rawText);
 
         int version = tx.inWorkspaceScope(workspaceId, false, () -> {
             Integer current = jdbcClient.sql("""
-                    SELECT latest_version FROM workspace_documents
-                    WHERE workspace_id = ? AND document_id = ?
+                    SELECT latest_version,owner_id FROM workspace_documents
+                    WHERE workspace_id = ? AND document_id = ? FOR UPDATE
                     """)
                     .param(workspaceId).param(documentId)
-                    .query(Integer.class).optional().orElse(null);
+                    .query((rs,n) -> {
+                        if (!ownerId.equals(rs.getString(2))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                        return rs.getInt(1);
+                    }).optional().orElse(null);
 
             int nextVer = current == null ? 1 : current + 1;
             if (current == null) {
@@ -72,30 +77,18 @@ public class DocumentIngestionService {
 
             jdbcClient.sql("""
                     INSERT INTO workspace_document_versions (
-                        workspace_id, document_id, version, content_hash, storage_ref, extraction_status
-                    ) VALUES (?, ?, ?, ?, ?, 'READY')
+                        workspace_id, document_id, version, content_hash, storage_ref, extraction_status, original_text, media_type, title
+                    ) VALUES (?, ?, ?, ?, ?, 'READY', ?, ?, ?)
                     """)
                     .param(workspaceId).param(documentId).param(nextVer).param(contentHash)
-                    .param("inline://" + workspaceId + "/" + documentId + "/v" + nextVer)
-                    .update();
+                    .param("postgres://" + workspaceId + "/" + documentId + "/v" + nextVer)
+                    .param(rawText).param(mediaType).param(title).update();
 
-            for (int i = 0; i < chunks.size(); i++) {
-                String chunk = chunks.get(i);
-                jdbcClient.sql("""
-                        INSERT INTO workspace_rag_chunks (
-                            workspace_id, document_id, version, chunk_id, chunk_index, source_anchor, chunk_text, search_tsv
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, to_tsvector('english', ?))
-                        """)
-                        .param(workspaceId)
-                        .param(documentId)
-                        .param(nextVer)
-                        .param("chk_" + UUID.randomUUID())
-                        .param(i)
-                        .param("chunk:" + i)
-                        .param(chunk)
-                        .param(chunk)
-                        .update();
-            }
+            jdbcClient.sql("""
+                    INSERT INTO workspace_rag_chunks(workspace_id,document_id,version,chunk_id,chunk_index,source_anchor,chunk_text,search_tsv)
+                    SELECT ?,?,?,'chk_'||gen_random_uuid(),n-1,'chunk:'||(n-1),body,to_tsvector('english',body)
+                    FROM unnest(?::text[]) WITH ORDINALITY AS chunks(body,n)
+                    """).param(workspaceId).param(documentId).param(nextVer).param(chunks.toArray(String[]::new)).update();
             return nextVer;
         });
 
@@ -109,16 +102,20 @@ public class DocumentIngestionService {
             String mediaType,
             String rawText
     ) {
+        validate(mediaType,rawText);
         List<String> chunks = chunkText(rawText, DEFAULT_CHUNK_CHARS, DEFAULT_OVERLAP_CHARS);
         String contentHash = ContentHash.sha256Hex(rawText);
 
         int version = tx.inTenantScope(context, false, () -> {
             Integer current = jdbcClient.sql("""
-                    SELECT latest_version FROM tenant_documents
-                    WHERE workspace_id = ? AND tenant_id = ? AND document_id = ?
+                    SELECT latest_version,owner_id FROM tenant_documents
+                    WHERE workspace_id = ? AND tenant_id = ? AND document_id = ? FOR UPDATE
                     """)
                     .param(context.workspaceId()).param(context.tenantId()).param(documentId)
-                    .query(Integer.class).optional().orElse(null);
+                    .query((rs,n) -> {
+                        if (!context.principalId().equals(rs.getString(2))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                        return rs.getInt(1);
+                    }).optional().orElse(null);
 
             int nextVer = current == null ? 1 : current + 1;
             if (current == null) {
@@ -144,36 +141,31 @@ public class DocumentIngestionService {
 
             jdbcClient.sql("""
                     INSERT INTO tenant_document_versions (
-                        workspace_id, tenant_id, document_id, version, content_hash, storage_ref, extraction_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'READY')
+                        workspace_id, tenant_id, document_id, version, content_hash, storage_ref, extraction_status, original_text, media_type, title
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'READY', ?, ?, ?)
                     """)
                     .param(context.workspaceId()).param(context.tenantId()).param(documentId)
                     .param(nextVer).param(contentHash)
-                    .param("inline://" + context.workspaceId() + "/" + context.tenantId() + "/" + documentId + "/v" + nextVer)
-                    .update();
+                    .param("postgres://" + context.workspaceId() + "/" + context.tenantId() + "/" + documentId + "/v" + nextVer)
+                    .param(rawText).param(mediaType).param(title).update();
 
-            for (int i = 0; i < chunks.size(); i++) {
-                String chunk = chunks.get(i);
-                jdbcClient.sql("""
-                        INSERT INTO tenant_rag_chunks (
-                            workspace_id, tenant_id, document_id, version, chunk_id, chunk_index, source_anchor, chunk_text, search_tsv
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, to_tsvector('english', ?))
-                        """)
-                        .param(context.workspaceId())
-                        .param(context.tenantId())
-                        .param(documentId)
-                        .param(nextVer)
-                        .param("chk_" + UUID.randomUUID())
-                        .param(i)
-                        .param("chunk:" + i)
-                        .param(chunk)
-                        .param(chunk)
-                        .update();
-            }
+            jdbcClient.sql("""
+                    INSERT INTO tenant_rag_chunks(workspace_id,tenant_id,document_id,version,chunk_id,chunk_index,source_anchor,chunk_text,search_tsv)
+                    SELECT ?,?,?,?,'chk_'||gen_random_uuid(),n-1,'chunk:'||(n-1),body,to_tsvector('english',body)
+                    FROM unnest(?::text[]) WITH ORDINALITY AS chunks(body,n)
+                    """).param(context.workspaceId()).param(context.tenantId()).param(documentId).param(nextVer).param(chunks.toArray(String[]::new)).update();
             return nextVer;
         });
 
         return new IngestResult(documentId, version, chunks.size(), contentHash);
+    }
+
+    private static void validate(String mediaType,String text) {
+        if (!"text/plain".equals(mediaType) && !"text/markdown".equals(mediaType))
+            throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        if (text==null || text.isBlank() || text.indexOf(0)>=0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if (text.length()>MAX_BYTES || text.getBytes(StandardCharsets.UTF_8).length>MAX_BYTES)
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
     }
 
     public static List<String> chunkText(String rawText, int maxChars, int overlapChars) {
@@ -182,9 +174,10 @@ public class DocumentIngestionService {
         }
         byte[] bytes = rawText.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES) {
-            throw new IllegalArgumentException("Document exceeds 20 MB extraction limit");
+            throw new IllegalArgumentException("Document exceeds extraction limit");
         }
-        String normalized = rawText.trim();
+        if (maxChars<2 || overlapChars<0 || overlapChars>=maxChars) throw new IllegalArgumentException("Invalid chunk limits");
+        String normalized = rawText;
         if (normalized.length() <= maxChars) {
             return List.of(normalized);
         }
@@ -192,7 +185,10 @@ public class DocumentIngestionService {
         int step = Math.max(1, maxChars - overlapChars);
         for (int start = 0; start < normalized.length(); start += step) {
             int end = Math.min(normalized.length(), start + maxChars);
-            chunks.add(normalized.substring(start, end));
+            if (chunks.size()>=30000) throw new IllegalArgumentException("Too many chunks");
+            int begin=start>0 && Character.isLowSurrogate(normalized.charAt(start)) ? start-1 : start;
+            if (end<normalized.length() && Character.isLowSurrogate(normalized.charAt(end))) end--;
+            chunks.add(normalized.substring(begin, end));
             if (end == normalized.length()) {
                 break;
             }

@@ -26,7 +26,7 @@ public final class CatalogRules {
         require(policy != null && policy.mode() != null, "Source requires rlsPolicy");
         var fields = new HashSet<String>();
         for (FieldSpec field : source.fields()) {
-            require(field.name() != null && field.name().matches("[A-Za-z_][A-Za-z0-9_$]{0,62}")
+            require(field.name() != null && !field.name().isBlank() && field.name().matches("[A-Za-z0-9_.$ ]{1,63}")
                     && field.logicalType() != null && field.nativeType() != null && fields.add(field.name().toLowerCase(Locale.ROOT)), "Invalid or ambiguous field");
         }
         switch (policy.mode()) {
@@ -89,6 +89,24 @@ public final class CatalogRules {
             require(a.accessPolicy() == AccessPolicy.PUBLIC && b.accessPolicy() == AccessPolicy.PUBLIC
                     && a.logicalType().equals(b.logicalType()), "Restricted or incompatible join key");
         }
+    }
+
+    public static boolean verifiedGrain(AcceptedRelationship rel, Map<String,DataSourceSpec> sources) {
+        var left=sources.get(rel.leftSourceId());
+        var right=sources.get(rel.rightSourceId());
+        if (left==null || right==null) return false;
+        return switch (rel.cardinality()) {
+            case MANY_TO_ONE -> coversKey(right,rel.keys().stream().map(JoinKey::rightColumn).toList());
+            case ONE_TO_MANY -> coversKey(left,rel.keys().stream().map(JoinKey::leftColumn).toList());
+            case ONE_TO_ONE -> coversKey(left,rel.keys().stream().map(JoinKey::leftColumn).toList())
+                    && coversKey(right,rel.keys().stream().map(JoinKey::rightColumn).toList());
+            case UNKNOWN,MANY_TO_MANY -> true;
+        };
+    }
+
+    private static boolean coversKey(DataSourceSpec source,List<String> keys) {
+        var primary=source.fields().stream().filter(FieldSpec::primaryKey).map(FieldSpec::name).toList();
+        return !primary.isEmpty() && keys.containsAll(primary);
     }
 
     private static FieldSpec serverField(DataSourceSpec source, String name) {

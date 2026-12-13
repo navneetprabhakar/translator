@@ -18,6 +18,8 @@ G2 shares `CatalogRules` between publication and compilation. `PredicatePlanner`
 
 G3 uses CatalogController for review, publication, binding and tenant uploads. CatalogSyncService writes private observations and validates binding replacements. CatalogAuthoringRepository versions proposals as RELATIONSHIP and DESCRIPTION documents alongside DATA_SOURCE and WORKSPACE_POLICY. It freezes approved revisions, compiles outside the lock, then compares the head version and manifest under the workspace lock. NaturalLanguageQueryService carries a single QueryGenerationService.Pin through scoped retrieval and compilation. Authorization is rechecked before model use, inspection and artifact persistence.
 
+ProviderPolicy resolves current authorization and accounts for attempts using quota_reservations and tenant_audit_events. ProviderGateway shares deadlines and bounds fallback. SpringTransport constructs task-specific Spring AI clients. KnowledgeController exposes CatalogSuggestions and VectorIndex. HybridRagService fuses authorized rankings. NaturalLanguageQueryService sends a typed logical context and passes its manifest and citations to QueryGenerationService.
+
 ## 1. Purpose and Scope
 
 - **Product goal:** Build a Java 21 multi-tenant Text-to-SQL translator and governed analytical platform. The system auto-discovers database tables, ingests business logic into RAG, fetches data from multiple sources, analyzes metrics, and runs deterministic `T0`–`T3` Root Cause Analysis (RCA).

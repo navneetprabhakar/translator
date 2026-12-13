@@ -1,79 +1,37 @@
 package com.translator.runtime;
 
-import com.translator.runtime.AgentContracts.LlmRouteRecord;
-import com.translator.runtime.AgentContracts.ProviderConfigRecord;
-import com.translator.runtime.AgentContracts.ProviderType;
+import com.translator.provider.ProviderGateway;
+import com.translator.provider.ProviderPolicy.Task;
 import com.translator.runtime.AgentContracts.ResolvedAgentRuntime;
+import com.translator.state.security.RequestSecurityContext;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
-import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
-import java.util.EnumMap;
-import java.util.Map;
-
-/**
- * Selects the Spring AI ChatModel bean and model ID dynamically from workspace
- * llm_routes and provider_configs using application-configured provider keys.
- *
+/** Cached agent configuration can select a route only while its live policy still agrees.
  * @author navneet.prabhakar
  */
 @Service
-public class ChatModelRouter {
-
-    private final Map<ProviderType, ChatModel> modelsByProvider = new EnumMap<>(ProviderType.class);
-    private final ChatModel fallbackModel;
-
-    public ChatModelRouter(ObjectProvider<ChatModel> chatModels) {
-        ChatModel first = null;
-        for (ChatModel model : chatModels) {
-            if (first == null) {
-                first = model;
-            }
-            String className = model.getClass().getSimpleName().toLowerCase();
-            if (className.contains("openai")) {
-                modelsByProvider.putIfAbsent(ProviderType.OPENAI, model);
-            } else if (className.contains("anthropic")) {
-                modelsByProvider.putIfAbsent(ProviderType.ANTHROPIC, model);
-            }
-        }
-        this.fallbackModel = first;
+public record ChatModelRouter(ProviderGateway gateway) {
+    public RoutedClient resolveClient(RequestSecurityContext ctx, ResolvedAgentRuntime runtime) {
+        var cached=runtime.route();
+        if (cached==null || !cached.active() || !ctx.workspaceId().equals(cached.workspaceId()))
+            throw new AccessDeniedException("Missing active agent route");
+        var route=gateway.policy().resolve(ctx,Task.ANALYTICS,cached.routeId());
+        if (route.version()!=cached.version() || !route.providerId().equals(cached.providerId())
+                || !route.model().equals(cached.modelId()) || route.fallback()!=null)
+            throw new AccessDeniedException("Stale agent route");
+        var model=new ChatModel() {
+            public ChatOptions getOptions() { return ToolCallingChatOptions.builder().build(); }
+            public ChatResponse call(Prompt prompt) { return gateway.analytics(ctx,route,prompt); }
+        };
+        return new RoutedClient(ChatClient.builder(model).build(),route.provider(),route.model());
     }
 
-    public RoutedClient resolveClient(ResolvedAgentRuntime runtime) {
-        LlmRouteRecord route = runtime != null ? runtime.route() : null;
-        ProviderConfigRecord provider = runtime != null ? runtime.provider() : null;
-
-        ChatModel selectedModel = null;
-        if (provider != null) {
-            if (!provider.enabled()) {
-                throw new IllegalStateException("Provider " + provider.providerId() + " is disabled");
-            }
-            selectedModel = modelsByProvider.get(provider.provider());
-        }
-        if (selectedModel == null) {
-            selectedModel = fallbackModel;
-        }
-        if (selectedModel == null) {
-            throw new IllegalStateException("No Spring AI ChatModel bean is available");
-        }
-
-        ChatClient.Builder builder = ChatClient.builder(selectedModel);
-        if (route != null && route.modelId() != null && !route.modelId().isBlank()) {
-            builder.defaultOptions(ChatOptions.builder().model(route.modelId()));
-        }
-        return new RoutedClient(
-                builder.build(),
-                provider != null ? provider.provider().name() : "DEFAULT",
-                route != null ? route.modelId() : "default"
-        );
-    }
-
-    public record RoutedClient(
-            ChatClient chatClient,
-            String providerName,
-            String modelId
-    ) {
-    }
+    public record RoutedClient(ChatClient chatClient, String providerName, String modelId) {}
 }

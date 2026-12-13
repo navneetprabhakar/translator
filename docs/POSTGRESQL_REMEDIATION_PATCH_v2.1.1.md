@@ -208,14 +208,14 @@ Affected areas: connector discovery SPI, CatalogSyncService, relationship/annota
 
 ### Implementation checklist
 
-- [ ] R4.1 Resolve exact qualified table/view names and relational indexes to owners; preserve native identifier case/types and request clarification for ambiguous names.
-- [ ] R4.2 Extract declared composite FKs and key enforcement/provenance. Create inferred candidates from bounded authorized metadata with evidence, direction, confidence/unknowns and review state.
-- [ ] R4.3 Require acceptance before an inferred relationship becomes query authority. Treat confidence or steward review as distinct from verified uniqueness/grain safety.
-- [ ] R4.4 Draft column explanations using authorized metadata/comments/documents, never raw customer strings. Persist source refs, unknowns, prompt/model/context versions and separate native/human/AI channels.
-- [ ] R4.5 Store versioned TXT/Markdown originals and anchors, not synthetic storage URIs with no corresponding original. Bound bytes/chunks and extraction work; reject unsupported formats explicitly.
-- [ ] R4.6 Apply grants before retrieval/ranking. Add embeddings under one approved profile with dimension/version checks and idempotent indexing; retain exact/lexical ranking and RRF. Expose lexical-only mode when vectors are unavailable or disallowed.
-- [ ] R4.7 Hydrate typed catalog dependencies, field policies and accepted relationship IDs after search. Record the actual context manifest and citations; required context cannot disappear to fit a prompt budget.
-- [ ] R4.8 Keep user prose as intent/explanation context, not executable formula authority. Conflicting definitions and unsupported business meaning require clarification or review.
+- [x] R4.1 Resolve exact qualified table/view names and relational indexes to owners; preserve native identifier case/types and request clarification for ambiguous names.
+- [x] R4.2 Extract declared composite FKs and key enforcement/provenance. Create inferred candidates from bounded authorized metadata with evidence, direction, confidence/unknowns and review state.
+- [x] R4.3 Require acceptance before an inferred relationship becomes query authority. Treat confidence or steward review as distinct from verified uniqueness/grain safety.
+- [x] R4.4 Draft column explanations using authorized metadata/comments/documents, never raw customer strings. Persist source refs, unknowns, prompt/model/context versions and separate native/human/AI channels.
+- [x] R4.5 Store versioned TXT/Markdown originals and anchors, not synthetic storage URIs with no corresponding original. Bound bytes/chunks and extraction work; reject unsupported formats explicitly.
+- [x] R4.6 Apply grants before retrieval/ranking. Add embeddings under one approved profile with dimension/version checks and idempotent indexing; retain exact/lexical ranking and RRF. Expose lexical-only mode when vectors are unavailable or disallowed.
+- [x] R4.7 Hydrate typed catalog dependencies, field policies and accepted relationship IDs after search. Record the actual context manifest and citations; required context cannot disappear to fit a prompt budget.
+- [x] R4.8 Keep user prose as intent/explanation context, not executable formula authority. Conflicting definitions and unsupported business meaning require clarification or review.
 
 ### G4 acceptance
 
@@ -227,6 +227,14 @@ Affected areas: connector discovery SPI, CatalogSyncService, relationship/annota
 - Embedding/profile changes do not mix incompatible vectors; exact pgvector search is acceptable for the small scoped fixture corpus, with no ANN tuning requirement. Lexical-only mode is visibly recorded and evaluated independently.
 - Missing relationship/policy dependencies fail closed; text snippets alone cannot substitute for typed catalog metadata.
 
+### G5a and G4 implementation evidence, 13 December 2026
+
+- The provider foundation passed deterministic checks before drafting and embedding integration. V8 requires explicit task and provider flags, active versioned routes, supported endpoints and a tenant credential. Each call rechecks live authorization. A named fallback shares the remaining budget. SDK retries are disabled. Quota reservations bound concurrent requests and hourly tokens. Failed calls with unknown consumption are charged the conservative estimate.
+- [G3CatalogIntegrationTest](../src/test/java/com/translator/query/G3CatalogIntegrationTest.java) checks versioned fallback, tenant restrictions, revoked or retired routes, cancellation, concurrent limits, revocation during a call, usage and release. [G4KnowledgeIntegrationTest](../src/test/java/com/translator/query/G4KnowledgeIntegrationTest.java) covers HTTP discovery, mixed-case dotted identifiers, native EXPLAIN, ambiguous owners, composite key order, inference, draft isolation, document versions, principal grants, idempotent vector indexing, dimension rejection, profile changes, citations and explicit definition conflicts.
+- The clean Maven suite passed 68 tests with zero skips on Java 21.0.10 and PostgreSQL 17.12. Spring AI output conversion and application routing used deterministic transport fixtures. No live provider qualification is claimed. R5b and R6 remain open.
+- Exact lookup covers the supported quoted identifier subset. Inference uses a singular entity suffix, compatible type and a single-column target primary key. Proposals remain private until explicitly submitted as logical drafts. Approval cannot substitute for primary-key coverage. Views remain discovery-only. AI explanations use reviewed logical metadata and human notes. Warehouse comments remain private to discovery.
+- V9 stores original text for new uploads and anchors references by version and chunk. The lexical and vector branches use reader grants. Context includes the authorized catalog dependencies and bounded retrieved references. Explicit contradictory term definitions trigger clarification. Arbitrary semantic contradiction detection and real-provider interpretation quality remain unqualified. See the [operator walkthrough](../README.md#enable-model-backed-features-explicitly).
+
 ## 9. R5 — Unify provider policy and generation
 
 Affected areas: NaturalLanguageQueryService, ChatModelRouter, AgentConfigCacheService, generation entry points, route/credential repositories and deterministic rendering.
@@ -234,12 +242,12 @@ Affected areas: NaturalLanguageQueryService, ChatModelRouter, AgentConfigCacheSe
 ### Implementation checklist
 
 - [ ] R5.1 Use one generation application service across simple NL, typed compilation and any enabled adapter; typed compilation skips only the model stage, not authorization or validation.
-- [ ] R5.2 Resolve explicit active provider/model/task routes, actual endpoints and scoped credentials. Remove arbitrary-first-model fallback and class-name-based selection as an authorization mechanism.
-- [ ] R5.3 Validate explicit fallback route/version and intersect tenant/provider restrictions; invalid/missing/retired routes fail closed. Revalidate cached configurations under current policy.
+- [x] R5.2 Resolve explicit active provider/model/task routes, actual endpoints and scoped credentials. Remove arbitrary-first-model fallback and class-name-based selection as an authorization mechanism.
+- [x] R5.3 Validate explicit fallback route/version and intersect tenant/provider restrictions; invalid/missing/retired routes fail closed. Revalidate cached configurations under current policy.
 - [ ] R5.4 Use one bounded structured-intent flow; no mandatory orchestrator/planning/result-review chain for query-only output. Add at most one bounded intent repair without changing the original authorization or approved business meaning.
-- [ ] R5.5 Enforce the shared 60-second generation deadline, at most two total intent-generation calls (initial plus retry, repair or approved fallback combined), concurrency/token budgets and bounded context. Repairs/fallbacks share the deadline and quota; do not reset budgets per attempt.
+- [x] R5.5 Enforce the shared 60-second generation deadline, at most two total intent-generation calls (initial plus retry, repair or approved fallback combined), concurrency/token budgets and bounded context. Repairs/fallbacks share the deadline and quota; do not reset budgets per attempt.
 - [ ] R5.6 Render status, SQL, parameters, citations and interpretation in server code. Optional explanations cannot change artifact facts or introduce verified numerical answers.
-- [ ] R5.7 Record request/route/model/prompt/context versions, latency and usage without secrets or unrestricted prompt payloads. Release reservations after failure/cancellation.
+- [x] R5.7 Record request/route/model/prompt/context versions, latency and usage without secrets or unrestricted prompt payloads. Release reservations after failure/cancellation.
 
 ### G5a provider foundation and G5 integrated acceptance
 

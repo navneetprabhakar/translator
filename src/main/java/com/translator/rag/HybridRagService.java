@@ -28,7 +28,15 @@ public class HybridRagService {
     private final JdbcClient jdbcClient;
     private final ScopedTransactionExecutor tx;
 
+    private final VectorIndex vectors;
+
     public HybridRagService(JdbcClient jdbcClient, ScopedTransactionExecutor tx) {
+        this(jdbcClient,tx,null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public HybridRagService(JdbcClient jdbcClient, ScopedTransactionExecutor tx,VectorIndex vectors) {
+        this.vectors=vectors;
         this.jdbcClient = jdbcClient;
         this.tx = tx;
     }
@@ -42,9 +50,14 @@ public class HybridRagService {
     }
 
     public List<RetrievedHit> searchScoped(RequestSecurityContext context, String query, int limit, Set<String> sources, String revision) {
-        if (query == null || query.isBlank()) {
-            return List.of();
-        }
+        return search(context,query,limit,sources,revision,com.translator.provider.ProviderGateway.deadline()).hits();
+    }
+
+    public record Search(String mode,String profile,List<RetrievedHit> hits) {}
+
+    public Search search(RequestSecurityContext context,String query,int limit,Set<String> sources,String revision,long deadline) {
+        if (query==null || query.isBlank()) return new Search("LEXICAL_ONLY",null,List.of());
+        if (query.length()>4096) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST);
         int effectiveLimit = Math.max(1, Math.min(limit, 50));
 
         return new AccessLedger(jdbcClient, tx).decide(context, "SEARCH", "knowledge", () -> {
@@ -52,11 +65,12 @@ public class HybridRagService {
             if (!flags.isFeatureEnabled(context, "rag.search")) throw new AccessDeniedException("Search disabled");
             boolean catalog = flags.isFeatureEnabled(context, "query.generation")
                     && flags.isFeatureEnabled(context, "connector.postgres");
-            return retrieve(context, query, effectiveLimit, catalog ? sources : Set.of(),revision);
+            var vector=vectors==null ? null : vectors.prepare(context,query,deadline);
+            return retrieve(context,query,effectiveLimit,catalog ? sources : Set.of(),revision,vector);
         });
     }
 
-    private List<RetrievedHit> retrieve(RequestSecurityContext context, String query, int effectiveLimit, Set<String> sources, String revision) {
+    private Search retrieve(RequestSecurityContext context,String query,int effectiveLimit,Set<String> sources,String revision,VectorIndex.Query vector) {
         return tx.inTenantScope(context, true, () -> {
             var allowed = jdbcClient.sql("""
                     SELECT DISTINCT b.source_id FROM current_source_bindings b
@@ -119,68 +133,44 @@ public class HybridRagService {
                     ))
                     .list();
 
-            List<RetrievedHit> workspaceDocs = jdbcClient.sql("""
-                    SELECT c.document_id || '#' || c.source_anchor AS hit_id,
-                           d.title, c.chunk_text,
-                           ts_rank_cd(c.search_tsv, plainto_tsquery('english', ?)) AS score
-                    FROM workspace_documents d
-                    JOIN workspace_document_grants g ON g.workspace_id=d.workspace_id
-                      AND g.document_id=d.document_id AND g.principal_id=?
-                    JOIN workspace_rag_chunks c
-                      ON d.workspace_id = c.workspace_id
-                     AND d.document_id = c.document_id
-                     AND d.latest_version = c.version
-                    WHERE d.workspace_id = ?
-                      AND c.search_tsv @@ plainto_tsquery('english', ?)
-                    ORDER BY score DESC
-                    LIMIT ?
-                    """)
-                    .param(query).param(context.principalId())
-                    .param(context.workspaceId())
-                    .param(query)
-                    .param(effectiveLimit)
-                    .query((rs, rowNum) -> new RetrievedHit(
-                            "WORKSPACE_DOC",
-                            rs.getString("hit_id"),
-                            rs.getString("title"),
-                            rs.getString("chunk_text"),
-                            rs.getDouble("score")
-                    ))
-                    .list();
+            var documents=jdbcClient.sql("""
+                    SELECT kind,ref,title,chunk_text,ts_rank_cd(search_tsv,plainto_tsquery('english',?)) AS score
+                    FROM granted_chunks WHERE principal_id=? AND search_tsv @@ (
+                        SELECT coalesce(string_agg(quote_literal(term),' | '),'')::tsquery
+                        FROM unnest(tsvector_to_array(to_tsvector('english',?))) term
+                    )
+                    ORDER BY score DESC,kind,ref LIMIT ?
+                    """).param(query).param(context.principalId()).param(query).param(effectiveLimit)
+                    .query(HybridRagService::hit).list();
+            if (vector==null) return new Search("LEXICAL_ONLY",null,
+                    rrfFuse(List.of(exactCatalog,lexicalCatalog,documents),effectiveLimit));
+            var matches=jdbcClient.sql("""
+                    WITH allowed AS MATERIALIZED (
+                        SELECT * FROM granted_chunks WHERE principal_id=? AND embedding_profile_id=? AND vector_dims(embedding)=?
+                    )
+                    SELECT kind,ref,title,chunk_text,1-(embedding <=> ?::vector) AS score
+                    FROM allowed ORDER BY score DESC,kind,ref LIMIT ?
+                    """).param(context.principalId()).param(vector.profile()).param(vector.dimensions())
+                    .param(vector.vector()).param(effectiveLimit).query(HybridRagService::hit).list();
+            return new Search("HYBRID",vector.profile(),rrfFuse(List.of(exactCatalog,lexicalCatalog,documents,matches),effectiveLimit));
+        });
+    }
 
-            List<RetrievedHit> tenantDocs = jdbcClient.sql("""
-                    SELECT c.document_id || '#' || c.source_anchor AS hit_id,
-                           d.title, c.chunk_text,
-                           ts_rank_cd(c.search_tsv, plainto_tsquery('english', ?)) AS score
-                    FROM tenant_documents d
-                    JOIN tenant_document_grants g ON g.workspace_id=d.workspace_id
-                      AND g.document_id=d.document_id AND g.principal_id=? AND g.tenant_id=d.tenant_id
-                    JOIN tenant_rag_chunks c
-                      ON d.workspace_id = c.workspace_id
-                     AND d.tenant_id = c.tenant_id
-                     AND d.document_id = c.document_id
-                     AND d.latest_version = c.version
-                    WHERE d.workspace_id = ?
-                      AND d.tenant_id = ?
-                      AND c.search_tsv @@ plainto_tsquery('english', ?)
-                    ORDER BY score DESC
-                    LIMIT ?
-                    """)
-                    .param(query).param(context.principalId())
-                    .param(context.workspaceId())
-                    .param(context.tenantId())
-                    .param(query)
-                    .param(effectiveLimit)
-                    .query((rs, rowNum) -> new RetrievedHit(
-                            "TENANT_DOC",
-                            rs.getString("hit_id"),
-                            rs.getString("title"),
-                            rs.getString("chunk_text"),
-                            rs.getDouble("score")
-                    ))
-                    .list();
+    private static RetrievedHit hit(java.sql.ResultSet rs,int n) throws java.sql.SQLException {
+        return new RetrievedHit(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getDouble(5));
+    }
 
-            return rrfFuse(List.of(exactCatalog, lexicalCatalog, workspaceDocs, tenantDocs), effectiveLimit);
+    public void recheck(RequestSecurityContext ctx,List<RetrievedHit> hits) {
+        if (!new FeatureFlagService(jdbcClient,tx).isFeatureEnabled(ctx,"rag.search"))
+            throw new AccessDeniedException("Search disabled");
+        tx.inTenantScope(ctx,true, () -> {
+            for (var hit:hits) {
+                if ("CATALOG".equals(hit.scopeKind())) continue;
+                if (!jdbcClient.sql("SELECT EXISTS(SELECT FROM granted_chunks WHERE principal_id=? AND kind=? AND ref=?)")
+                        .param(ctx.principalId()).param(hit.scopeKind()).param(hit.itemId()).query(Boolean.class).single())
+                    throw new AccessDeniedException("Document changed");
+            }
+            return null;
         });
     }
 

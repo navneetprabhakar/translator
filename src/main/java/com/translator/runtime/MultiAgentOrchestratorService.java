@@ -105,7 +105,7 @@ public class MultiAgentOrchestratorService {
 
         ResolvedAgentRuntime runtime = configCache.resolve(ctx.workspaceId(), AgentRole.ORCHESTRATOR);
         AgentConfigRecord config = runtime.config();
-        RoutedClient routed = modelRouter.resolveClient(runtime);
+        RoutedClient routed = modelRouter.resolveClient(ctx,runtime);
 
         List<AgentHopRecord> hops = new ArrayList<>();
         AtomicReference<PlanningPacket> capturedPacket = new AtomicReference<>();
