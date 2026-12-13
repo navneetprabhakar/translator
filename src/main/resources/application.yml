@@ -26,6 +26,7 @@ spring:
       api-key: ${ANTHROPIC_API_KEY:disabled-local-key}
     mcp:
       server:
+        enabled: ${MCP_ENABLED:false}
         name: governed-query-mcp
         version: 1.0.0
         type: SYNC
@@ -37,9 +38,10 @@ spring:
 translator:
   security:
     dev-header-auth-enabled: ${DEV_HEADER_AUTH_ENABLED:false}
-    mcp-hmac-secret: ${MCP_HMAC_SECRET:local-dev-mcp-hmac-secret-change-in-prod}
+    audience: ${OIDC_AUDIENCE:translator}
   connector:
     postgres:
+      allowed-hosts: ${POSTGRES_ALLOWED_HOSTS:localhost,127.0.0.1}
       default-timeout-seconds: 15
       max-explain-rows-warning: 1000000
   evidence:

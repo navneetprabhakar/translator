@@ -12,6 +12,8 @@ Reference SHA-256: `5b4120367d26800fe07764051c04c3b1f91a8ea899774e209cee2947c264
 
 Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
 
+The PostgreSQL G1 path uses the V5 security-invoker view `current_source_bindings` under transaction-local tenant RLS. Each binding maps logical IDs to observed physical tables. Discovery requires explicit physical names before a binding exists. Query generation checks metadata offline and inspection rechecks access before opening a warehouse pool. The registry bounds local pools at 32 with four connections each. Credential rotation is detected on resolution. See the [G1 evidence](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md#g1-implementation-evidence-13-december-2026).
+
 ## 1 Decision summary
 
 Adopt the reference's document-first compiled catalog, two-axis isolation, governed FetchContracts, reference-only evidence transport, agent boundaries and deterministic T0–T3 RCA. Retain Java 21, Spring Boot/Web MVC, Spring AI, Maven, JDBC/JdbcClient, Flyway and PostgreSQL with pgvector (PG17 is the current remediation qualification baseline; PG18 and broader PG16+ compatibility require separate qualification). The current repository pins Spring Boot 4.2.0 and Spring AI 2.1.0; retain those pins and qualify their required behaviors during remediation. OpenAI/Anthropic, local OIDC/Keycloak, tenant-owned credentials, local Compose and API-first delivery remain accepted defaults.

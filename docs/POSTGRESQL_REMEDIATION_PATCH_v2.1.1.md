@@ -81,7 +81,7 @@ Priority P0 denotes a correctness/security blocker for the slice, P1 a required 
 
 R1 and compiler-local R2 changes can proceed independently after R0. Implement and qualify R5a before R4 makes drafting/embedding calls; R5b integrates the completed context/compiler. R3 lifecycle work does not wait for all compiler operators. R1/G1 validates authorization and destination selection with fixture bindings; generated row-claim/grain correctness is G2 and integrated validity is G3/G6. No gate depends on a later gate to establish its own fixtures. No calendar or effort estimate is implied. Batch related implementation, documentation and tests into the fewest practical review/CI units; do not trigger CI per checklist item.
 
-A gate passes only with recorded test evidence, all mandatory cases passing and no unresolved blocker in its scope. G0 is a containment/baseline gate: reproducing a failing regression is evidence there, not a requirement that downstream defects are already fixed. Those regressions must pass by their owning G1–G5 gate and G6. A database table, enum, mocked test or documented design alone cannot close an item. All items below are intentionally unchecked.
+A gate passes only with recorded test evidence, all mandatory cases passing and no unresolved blocker in its scope. G0 is a containment/baseline gate: reproducing a failing regression is evidence there, not a requirement that downstream defects are already fixed. Those regressions must pass by their owning G1–G5 gate and G6. A database table, enum, mocked test or documented design alone cannot close an item. Checked items have supporting implementation and test evidence.
 
 ## 4. R0 — Establish the release boundary
 
@@ -106,14 +106,27 @@ Affected areas: SecurityContextResolver, gateway controllers, ConnectionProfileR
 
 ### Implementation checklist
 
-- [ ] R1.1 Resolve principal_id by verified (issuer, subject), not by assuming JWT sub equals the application primary key; validate issuer/audience/expiry, membership/status and current policy revision. Preserve verified row claims; never accept scope from model arguments or request bodies.
-- [ ] R1.2 Enforce connection operation grants (GENERATE/INSPECT/EXECUTE/EXPORT), object restrictions, document grants and resource-level unmasked permission. Add a DISCOVER operation to the existing grant constraint/API; require it for metadata reads/sync, separate from GENERATE and INSPECT. Restrict catalog/grant administration to scoped administrator/steward roles; no generic policy engine is required.
-- [ ] R1.3 Resolve customer secret references into destination clients; never use the application JdbcClient for warehouse metadata or EXPLAIN. DISCOVER/INSPECT fail on missing/disabled credentials; no implicit workspace fallback. GENERATE resolves authorized metadata/bindings without opening a warehouse connection or resolving a warehouse secret. Warehouse unavailability does not block offline generation from a still-valid approved binding; explicit source/connection/grant revocation does.
-- [ ] R1.4 Key destination pools by workspace, tenant, connection and credential rotation version. Bound pool cardinality/concurrency and connection timeouts; close retired pools on rotation/revocation.
-- [ ] R1.5 Require verified source/subset mappings for GENERATE/INSPECT. DISCOVER on a new connection uses its credential and authorized object scope to create observations before bindings exist; it cannot generate or authorize queries from those observations. An explicitly verified canonical mapping is valid; absence of a mapping is not permission to use canonical names.
-- [ ] R1.6 Apply endpoint allowlists, TLS/driver-option constraints and least-privilege metadata/EXPLAIN permissions. Keep secret values outside logs, artifacts and model context.
-- [ ] R1.7 Intersect implementation capability, global/workspace/customer flags and principal permissions on every entry path. Permission tightening must not remain indefinitely hidden by local caches.
-- [ ] R1.8 Audit authorization decisions with scoped identifiers/revisions; implement applicable bounded request accounting using existing quota tables, not a second quota subsystem.
+- [x] R1.1 Resolve principal_id by verified (issuer, subject), not by assuming JWT sub equals the application primary key; validate issuer/audience/expiry, membership/status and current policy revision. Preserve verified row claims; never accept scope from model arguments or request bodies.
+- [x] R1.2 Enforce connection operation grants (GENERATE/INSPECT/EXECUTE/EXPORT), object restrictions, document grants and resource-level unmasked permission. Add a DISCOVER operation to the existing grant constraint/API; require it for metadata reads/sync, separate from GENERATE and INSPECT. Restrict catalog/grant administration to scoped administrator/steward roles; no generic policy engine is required.
+- [x] R1.3 Resolve customer secret references into destination clients; never use the application JdbcClient for warehouse metadata or EXPLAIN. DISCOVER/INSPECT fail on missing/disabled credentials; no implicit workspace fallback. GENERATE resolves authorized metadata/bindings without opening a warehouse connection or resolving a warehouse secret. Warehouse unavailability does not block offline generation from a still-valid approved binding; explicit source/connection/grant revocation does.
+- [x] R1.4 Key destination pools by workspace, tenant, connection and credential rotation version. Bound pool cardinality/concurrency and connection timeouts; close retired pools on rotation/revocation.
+- [x] R1.5 Require verified source/subset mappings for GENERATE/INSPECT. DISCOVER on a new connection uses its credential and authorized object scope to create observations before bindings exist; it cannot generate or authorize queries from those observations. An explicitly verified canonical mapping is valid; absence of a mapping is not permission to use canonical names.
+- [x] R1.6 Apply endpoint allowlists, TLS/driver-option constraints and least-privilege metadata/EXPLAIN permissions. Keep secret values outside logs, artifacts and model context.
+- [x] R1.7 Intersect implementation capability, global/workspace/customer flags and principal permissions on every entry path. Permission tightening must not remain indefinitely hidden by local caches.
+- [x] R1.8 Audit authorization decisions with scoped identifiers/revisions; implement applicable bounded request accounting using existing quota tables, not a second quota subsystem.
+
+### G1 implementation evidence, 13 December 2026
+
+The PostgreSQL 17 fixture passed `mvn clean test -B` with 52 tests and zero skips. The service started against a separate fresh database with V1 through V5. Health returned UP and unauthenticated context access returned 401. These checks qualify the destination authorization slice. They do not qualify production hosting, an external identity provider or analytical execution.
+
+| Evidence | Coverage |
+|---|---|
+| `P2P3PostgresIntegrationTest` | Different issuer subject and principal ID, role intersection, policy and membership revocation, region lists, wrong audience and expiry. Two warehouse databases share a table name with different columns. A restricted reader tests discovery and plan inspection separately from application storage. |
+| `P2P3PostgresIntegrationTest` and `RlsIsolationIntegrationTest` | Current binding and object scope, stale fingerprint, connection and feature disablement, two principals, tenant credentials, explicit shared opt-in, concurrent rotation, endpoint restrictions, document revocation, audit decisions, minute limit and pooled RLS. |
+| `PostgresQueryCompilerTest` and `P5AgentPostgresIntegrationTest` | Explicit mappings including joins and lookup dependencies, source-specific unmasking, offline generation without credentials, execution and export denials followed by scoped grants. |
+| Gateway and MCP tests | Controller role checks, cross-workspace rejection, JWT-only context and tool argument boundaries. |
+
+V5 requires fresh observations for legacy bindings. The latest relevant sync must match the connection endpoint and stored fingerprint. The active binding remains an administrative assertion of the reviewed logical mapping. Full source compatibility, catalog publication and revocation during delivery remain G3. Region predicates remain G2. Access accounting caps authorization checks at 600 per tenant per database minute. One request can invoke multiple checks. Provider token and warehouse usage accounting remain separate gates.
 
 ### G1 acceptance
 

@@ -2,9 +2,8 @@ package com.translator.gateway;
 
 import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.WarehouseConnector;
-import com.translator.state.repository.ConnectionProfileRepository;
 import com.translator.state.repository.ConnectionProfileRepository.ConnectionProfile;
-import com.translator.state.repository.FeatureFlagService;
+import com.translator.state.repository.ConnectionProfileRepository;
 import com.translator.state.security.RequestSecurityContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -33,18 +32,15 @@ public class WorkspaceController {
 
     private final SecurityContextResolver contextResolver;
     private final ConnectionProfileRepository connectionProfiles;
-    private final FeatureFlagService featureFlags;
     private final DestinationConnectionRegistry destinationRegistry;
 
     public WorkspaceController(
             SecurityContextResolver contextResolver,
             ConnectionProfileRepository connectionProfiles,
-            FeatureFlagService featureFlags,
             DestinationConnectionRegistry destinationRegistry
     ) {
         this.contextResolver = contextResolver;
         this.connectionProfiles = connectionProfiles;
-        this.featureFlags = featureFlags;
         this.destinationRegistry = destinationRegistry;
     }
 
@@ -59,7 +55,9 @@ public class WorkspaceController {
             Authentication authentication
     ) {
         RequestSecurityContext ctx = requireWorkspaceAccess(authentication, workspaceId);
-        return connectionProfiles.listByWorkspace(ctx.workspaceId());
+        return connectionProfiles.listByWorkspace(ctx.workspaceId()).stream().map(profile ->
+                new ConnectionProfile(profile.workspaceId(), profile.connectionId(), profile.engine(), profile.dialect(),
+                        null, profile.sharingPolicy(), profile.status())).toList();
     }
 
     @PostMapping("/workspaces/{workspaceId}/connections")
@@ -73,6 +71,10 @@ public class WorkspaceController {
         if (!ctx.roles().contains("WORKSPACE_ADMIN")) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "WORKSPACE_ADMIN role required");
         }
+        if (!"POSTGRES".equals(request.engine()) || !"POSTGRES".equals(request.dialect())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only PostgreSQL profiles are supported");
+        }
+        destinationRegistry.validateEndpoint(request.endpointUri());
         ConnectionProfile profile = new ConnectionProfile(
                 ctx.workspaceId(),
                 request.connectionId(),
@@ -94,16 +96,7 @@ public class WorkspaceController {
             Authentication authentication
     ) {
         RequestSecurityContext ctx = requireWorkspaceAccess(authentication, workspaceId);
-        if (!featureFlags.isFeatureEnabled(ctx, "discovery.schema_sync")) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "discovery.schema_sync feature is disabled");
-        }
-        ConnectionProfile profile = connectionProfiles.findById(ctx.workspaceId(), connectionId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Connection not found"));
-        if (!"POSTGRES".equals(profile.engine())) {
-            throw new ResponseStatusException(HttpStatus.NOT_IMPLEMENTED, "Only POSTGRES discovery is enabled in P1");
-        }
-        return destinationRegistry.resolveForDiscovery(ctx.workspaceId(), connectionId)
-                .introspectSchema(schemaPattern);
+        return destinationRegistry.discover(ctx, connectionId, schemaPattern).tables();
     }
 
     private RequestSecurityContext requireWorkspaceAccess(Authentication authentication, String requestedWorkspaceId) {

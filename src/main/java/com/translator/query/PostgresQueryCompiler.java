@@ -63,6 +63,12 @@ public class PostgresQueryCompiler {
             StructuredQueryIntent intent,
             Map<String, String> customerTableOverrides
     ) {
+        return compileBound(context, catalog, connectionId, scopeId, intent, customerTableOverrides, Set.of());
+    }
+
+    CompilationOutcome compileBound(RequestSecurityContext context, CompiledCatalog catalog, String connectionId,
+                                       String scopeId, StructuredQueryIntent intent,
+                                       Map<String, String> customerTableOverrides, Set<String> unmasked) {
         String contractId = "qc_" + UUID.randomUUID();
         String artifactId = "qa_" + UUID.randomUUID();
 
@@ -125,6 +131,19 @@ public class PostgresQueryCompiler {
             activeSources.put(newSourceId, joinedSource);
             aliases.put(newSourceId, "t" + aliasIdx++);
             resolvedJoins.add(new OrientedJoin(rel, newSourceId, effectiveCardinality));
+        }
+
+        Set<String> required = new LinkedHashSet<>(activeSources.keySet());
+        for (DataSourceSpec source : activeSources.values()) {
+            RlsPolicySpec policy = source.rlsPolicy();
+            if (policy != null && policy.mode() == RlsMode.JOIN_LOOKUP) {
+                required.add(policy.lookupSourceId());
+            }
+        }
+        if (customerTableOverrides == null || !customerTableOverrides.keySet().containsAll(required)
+                || required.stream().anyMatch(id -> isBlank(customerTableOverrides.get(id)))) {
+            checks.put("CONTRACT_OWNERSHIP", CheckStatus.FAIL);
+            return attempt.fail(QueryStatus.DENIED, "Source outside authorized connection binding");
         }
 
         boolean hasAggregate = intent.select().stream().anyMatch(s -> s.agg() != AggregateOp.NONE);
@@ -204,12 +223,13 @@ public class PostgresQueryCompiler {
                         "Column " + field.name() + " has policy " + field.accessPolicy() + " and cannot be projected");
             }
 
-            if (field.accessPolicy() == AccessPolicy.MASKED && context.piiTier() != PiiTier.UNMASKED
+            boolean raw = context.piiTier() == PiiTier.UNMASKED && unmasked.contains(srcId);
+            if (field.accessPolicy() == AccessPolicy.MASKED && !raw
                     && (item.agg() == AggregateOp.SUM || item.agg() == AggregateOp.AVG)) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
                 return attempt.fail(QueryStatus.DENIED, "Numeric aggregation disallowed on MASKED column " + field.name());
             }
-            String projectedExpr = project(aliases.get(srcId), field, context);
+            String projectedExpr = project(aliases.get(srcId), field, raw);
             if (item.agg() == AggregateOp.NONE) {
                 dimensions.put(item.alias(), projectedExpr);
             }
@@ -335,6 +355,7 @@ public class PostgresQueryCompiler {
         // 4. Validate GROUP BY and ORDER BY against policy
         // PostgreSQL resolves ambiguous GROUP BY names against input columns first.
         // Bind aliases to the exact projected expression, including any masking.
+        boolean primaryRaw = context.piiTier() == PiiTier.UNMASKED && unmasked.contains(primary.id());
         Set<String> groupByClauses = new LinkedHashSet<>();
         for (String key : intent.groupBy()) {
             if (dimensions.containsKey(key)) {
@@ -343,7 +364,7 @@ public class PostgresQueryCompiler {
                 checks.put("GRAIN_SAFETY", CheckStatus.FAIL);
                 return attempt.fail(QueryStatus.CLARIFICATION_REQUIRED, "Cannot group by aggregate alias: " + key);
             } else {
-                String expression = primaryExpression(primary, key, context);
+                String expression = primaryExpression(primary, key, primaryRaw);
                 if (expression == null) {
                     checks.put("COLUMN_POLICY", CheckStatus.FAIL);
                     return attempt.fail(QueryStatus.DENIED, "Disallowed GROUP BY target: " + key);
@@ -361,7 +382,7 @@ public class PostgresQueryCompiler {
         for (OrderItem order : intent.orderBy()) {
             String target = order.aliasOrColumn();
             boolean output = declaredSelectAliases.contains(target);
-            String expression = output ? dialect.quoteIdentifier(target) : primaryExpression(primary, target, context);
+            String expression = output ? dialect.quoteIdentifier(target) : primaryExpression(primary, target, primaryRaw);
             if (expression == null) {
                 checks.put("COLUMN_POLICY", CheckStatus.FAIL);
                 return attempt.fail(QueryStatus.DENIED, "Disallowed ORDER BY target: " + target);
@@ -414,7 +435,7 @@ public class PostgresQueryCompiler {
                 : catalog.policy().defaultLimit();
         sql.append(" LIMIT ").append(requestedLimit);
 
-        List<String> sourceIds = List.copyOf(activeSources.keySet());
+        List<String> sourceIds = List.copyOf(required);
         List<Citation> citations = sourceIds.stream()
                 .map(id -> new Citation("DATA_SOURCE", id))
                 .toList();
@@ -450,24 +471,22 @@ public class PostgresQueryCompiler {
         return new CompilationOutcome(contract, artifact);
     }
 
-    private String primaryExpression(DataSourceSpec primary, String key, RequestSecurityContext context) {
+    private String primaryExpression(DataSourceSpec primary, String key, boolean raw) {
         FieldSpec field = primary.findField(key);
         if (field == null || field.accessPolicy() == AccessPolicy.FORBIDDEN || field.accessPolicy() == AccessPolicy.FILTER_ONLY) {
             return null;
         }
-        return project("t0", field, context);
+        return project("t0", field, raw);
     }
 
-    private String project(String alias, FieldSpec field, RequestSecurityContext context) {
+    private String project(String alias, FieldSpec field, boolean raw) {
         String column = alias + "." + dialect.quoteIdentifier(field.name());
-        return field.accessPolicy() == AccessPolicy.MASKED && context.piiTier() != PiiTier.UNMASKED
+        return field.accessPolicy() == AccessPolicy.MASKED && !raw
                 ? dialect.sha256HexExpr(column) : column;
     }
 
     private String resolvePhysicalTable(DataSourceSpec source, Map<String, String> overrides) {
-        String rawFqn = (overrides != null && overrides.containsKey(source.id()))
-                ? overrides.get(source.id())
-                : source.fqn();
+        String rawFqn = overrides.get(source.id());
         String[] parts = rawFqn.split("\\.");
         if (parts.length == 2) {
             return dialect.qualifyTable(parts[0], parts[1]);

@@ -1,23 +1,25 @@
 package com.translator.state;
 
-import com.translator.connector.PostgresReadOnlyConnector;
+import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.PostgresWarehouseDialect;
+import com.translator.gateway.GrantController;
+import com.translator.gateway.SecurityContextResolver;
 import com.translator.onboarding.CatalogAuthoringRepository;
 import com.translator.onboarding.CatalogSpecModels.AcceptedRelationship;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
 import com.translator.onboarding.CatalogSpecModels.Cardinality;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
-import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
 import com.translator.onboarding.CatalogSpecModels.DocKind;
 import com.translator.onboarding.CatalogSpecModels.DocStatus;
+import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.RlsMode;
 import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
 import com.translator.onboarding.CatalogSpecModels.WorkspacePolicySpec;
-import com.translator.onboarding.CatalogSyncService;
 import com.translator.onboarding.CatalogSyncService.SyncSummary;
-import com.translator.onboarding.SemanticCompilerService;
+import com.translator.onboarding.CatalogSyncService;
 import com.translator.onboarding.SemanticCompilerService.CompilationResult;
+import com.translator.onboarding.SemanticCompilerService;
 import com.translator.query.PostgresQueryCompiler;
 import com.translator.query.QueryContractModels.AggregateOp;
 import com.translator.query.QueryContractModels.CheckStatus;
@@ -27,10 +29,13 @@ import com.translator.query.QueryContractModels.SelectItem;
 import com.translator.query.QueryContractModels.StructuredQueryIntent;
 import com.translator.query.QueryGenerationService;
 import com.translator.rag.DocumentIngestionService;
-import com.translator.rag.HybridRagService;
 import com.translator.rag.HybridRagService.RetrievedHit;
+import com.translator.rag.HybridRagService;
+import com.translator.state.repository.ConnectionProfileRepository;
 import com.translator.state.repository.FeatureFlagService;
+import com.translator.state.security.AccessLedger;
 import com.translator.state.security.PiiTier;
+import com.translator.state.security.PrincipalDirectory;
 import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
 import com.zaxxer.hikari.HikariDataSource;
@@ -40,6 +45,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -51,11 +60,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.translator.connector.WarehouseFixture.observe;
+import static com.translator.connector.WarehouseFixture.tenantConnector;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * End-to-end P2 + P3 PostgreSQL integration suite:
- * runs V1..V3 Flyway migrations, syncs schema, compiles snapshot, ingests isolated RAG docs,
+ * runs Flyway migrations, syncs schema, compiles snapshot, ingests isolated RAG docs,
  * and generates a QueryArtifact with live EXPLAIN verification.
  *
  * @author navneet.prabhakar
@@ -69,6 +81,7 @@ class P2P3PostgresIntegrationTest {
             .withUsername("translator_admin")
             .withPassword("translator_admin_pass");
 
+    private static DestinationConnectionRegistry registry;
     private static HikariDataSource adminPool;
     private static HikariDataSource appPool;
     private static JdbcClient appClient;
@@ -99,19 +112,28 @@ class P2P3PostgresIntegrationTest {
                 .load()
                 .migrate();
 
+        adminClient.sql("CREATE ROLE warehouse_reader LOGIN PASSWORD 'fixture_pass'").update();
+        adminClient.sql("CREATE ROLE second_reader LOGIN PASSWORD 'second_pass'").update();
+        adminClient.sql("CREATE DATABASE warehouse").update();
+        String warehouseUrl = "jdbc:postgresql://" + POSTGRES.getHost() + ":" + POSTGRES.getMappedPort(5432) + "/warehouse";
+        try (var warehouse = new HikariDataSource()) {
+            warehouse.setJdbcUrl(warehouseUrl);
+            warehouse.setUsername(POSTGRES.getUsername());
+            warehouse.setPassword(POSTGRES.getPassword());
+            JdbcClient.create(warehouse).sql("""
+                    CREATE TABLE public.sample_orders (
+                        order_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
+                        status TEXT NOT NULL, order_total NUMERIC(12, 2) NOT NULL
+                    );
+                    GRANT SELECT ON public.sample_orders TO warehouse_reader, second_reader;
+                    """).update();
+        }
         adminClient.sql("""
-                CREATE TABLE public.sample_orders (
-                    order_id TEXT PRIMARY KEY,
-                    tenant_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    order_total NUMERIC(12, 2) NOT NULL
-                );
-                GRANT SELECT ON public.sample_orders TO translator_app;
                 INSERT INTO workspaces (workspace_id, name, status) VALUES ('ws_1', 'Commerce', 'ACTIVE');
                 INSERT INTO principals (principal_id, issuer, subject, principal_kind, display_name)
                     VALUES ('usr_1', 'http://localhost:8180/realms/translator', 'sub_1', 'HUMAN', 'Analyst');
                 INSERT INTO feature_definitions (feature_key, description, default_enabled, emergency_disabled)
-                    VALUES ('query.engine_inspection', 'Allow EXPLAIN inspection', true, false);
+                    VALUES ('discovery.schema_sync','Discover', true,false), ('query.engine_inspection', 'Allow EXPLAIN inspection', true, false);
                 INSERT INTO workspace_tenants (workspace_id, tenant_id, display_name, status) VALUES
                     ('ws_1', 'ten_1', 'Tenant 1', 'ACTIVE'),
                     ('ws_1', 'ten_2', 'Tenant 2', 'ACTIVE');
@@ -127,14 +149,27 @@ class P2P3PostgresIntegrationTest {
         scopedTx.inWorkspaceScope("ws_1", false, () -> {
             appClient.sql("""
                     INSERT INTO connection_profiles (workspace_id, connection_id, engine, dialect, endpoint_uri, sharing_policy, status)
-                    VALUES ('ws_1', 'pg_local', 'POSTGRES', 'POSTGRES', 'jdbc:postgresql://localhost:5432/translator', 'DEDICATED_CREDENTIALS', 'ACTIVE')
+                    VALUES ('ws_1', 'pg_local', 'POSTGRES', 'POSTGRES', ?, 'DEDICATED_CREDENTIALS', 'ACTIVE')
+                    """).param(warehouseUrl).update();
+            appClient.sql("""
+                    INSERT INTO workspace_credentials (workspace_id, connection_id, credential_id, secret_ref)
+                    VALUES ('ws_1','pg_local','metadata','local:warehouse_reader:fixture_pass')
                     """).update();
             return null;
         });
+        scopedTx.inTenantScope(ctx("ten_1"), false, () -> appClient.sql("""
+                INSERT INTO tenant_memberships (workspace_id,tenant_id,principal_id,role,pii_tier,status)
+                VALUES ('ws_1','ten_1','usr_1','ANALYST','MASKED','ACTIVE');
+                INSERT INTO connection_grants (workspace_id,tenant_id,principal_id,connection_id,operation,object_scope)
+                VALUES ('ws_1','ten_1','usr_1','pg_local','DISCOVER','["public.sample_orders"]');
+                """).update());
+        registry = new DestinationConnectionRegistry(new ConnectionProfileRepository(appClient, scopedTx),
+                appClient, scopedTx, new PostgresWarehouseDialect(), Set.of("localhost","127.0.0.1"));
     }
 
     @AfterAll
     static void tearDown() {
+        if (registry != null) registry.close();
         if (appPool != null) {
             appPool.close();
         }
@@ -143,17 +178,162 @@ class P2P3PostgresIntegrationTest {
         }
     }
 
+    private static final String ISSUER = "http://localhost:8180/realms/translator";
+
+    private static Jwt.Builder token() {
+        return Jwt.withTokenValue("fixture").header("alg","RS256").issuer(ISSUER).subject("sub_1")
+                .audience(List.of("translator")).expiresAt(Instant.now().plusSeconds(300))
+                .claim("workspace_id","ws_1").claim("tenant_id","ten_1").claim("policy_revision",1L)
+                .claim("roles",List.of("ANALYST","WORKSPACE_ADMIN")).claim("pii_tier","UNMASKED")
+                .claim("row_scope_claims",Map.of("region",List.of("south","west")));
+    }
+
+    @Test
+    void resolvesDirectoryIdentityAndChecksPolicyOnEveryRequest() {
+        var resolver = new SecurityContextResolver(new PrincipalDirectory(appClient, scopedTx), ISSUER, "translator");
+        var member = resolver.fromJwt(token().build());
+        assertThat(member.principalId()).isEqualTo("usr_1");
+        assertThat(member.roles()).containsExactly("ANALYST");
+        assertThat(member.piiTier()).isEqualTo(PiiTier.MASKED);
+        assertThat(member.rowScopeClaims()).containsEntry("region", List.of("south","west"));
+        for (Jwt invalid : List.of(token().issuer("https://other.invalid").build(),
+                token().audience(List.of("other")).build(), token().expiresAt(Instant.now().minusSeconds(2)).build(),
+                token().claim("row_scope_claims", Map.of("region", 5)).build())) {
+            assertThatThrownBy(() -> resolver.fromJwt(invalid)).isInstanceOf(ResponseStatusException.class);
+        }
+        assertThatThrownBy(() -> resolver.fromJwt(token().claim("policy_revision",2L).build()))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> resolver.fromJwt(token().claim("workspace_id","ws_other").build()))
+                .isInstanceOf(AccessDeniedException.class);
+        scopedTx.inTenantScope(member, false, () -> appClient.sql("""
+                UPDATE tenant_memberships SET status='REVOKED' WHERE principal_id='usr_1'
+                """).update());
+        try {
+            assertThatThrownBy(() -> resolver.fromJwt(token().build())).isInstanceOf(AccessDeniedException.class);
+        } finally {
+            scopedTx.inTenantScope(member, false, () -> appClient.sql("""
+                    UPDATE tenant_memberships SET status='ACTIVE' WHERE principal_id='usr_1'
+                    """).update());
+        }
+    }
+
+    @Test
+    void checksAdminGrantsBeforeDiscoveryAndSelectsOnlyTheAuthorizedWarehouse() {
+        var actor = ctx("ten_1");
+        var admin = JdbcClient.create(adminPool);
+        admin.sql("CREATE DATABASE alternate").update();
+        String url = "jdbc:postgresql://" + POSTGRES.getHost() + ":" + POSTGRES.getMappedPort(5432) + "/alternate";
+        try (var ds = new HikariDataSource()) {
+            ds.setJdbcUrl(url);
+            ds.setUsername(POSTGRES.getUsername());
+            ds.setPassword(POSTGRES.getPassword());
+            JdbcClient.create(ds).sql("""
+                    CREATE TABLE sample_orders (alternate_key int);
+                    CREATE TABLE unrelated (id int);
+                    GRANT SELECT ON sample_orders,unrelated TO warehouse_reader;
+                    """).update();
+        }
+        scopedTx.inWorkspaceScope("ws_1", false, () -> {
+            appClient.sql("""
+                    INSERT INTO connection_profiles(workspace_id,connection_id,engine,dialect,endpoint_uri,sharing_policy,status)
+                    VALUES ('ws_1','alternate','POSTGRES','POSTGRES',?,'DEDICATED_CREDENTIALS','ACTIVE')
+                    """).param(url).update();
+            appClient.sql("""
+                    INSERT INTO workspace_credentials(workspace_id,connection_id,credential_id,secret_ref)
+                    VALUES ('ws_1','alternate','reader','local:warehouse_reader:fixture_pass');
+                    INSERT INTO workspace_memberships(workspace_id,principal_id,role,status)
+                    VALUES ('ws_1','usr_1','WORKSPACE_ADMIN','ACTIVE')
+                    """).update();
+            return null;
+        });
+        var resolver = new SecurityContextResolver(new PrincipalDirectory(appClient, scopedTx), ISSUER, "translator");
+        var controller = new GrantController(resolver, new AccessLedger(appClient, scopedTx), scopedTx, appClient,
+                new PostgresWarehouseDialect());
+        var adminToken = new JwtAuthenticationToken(token().build(), List.of());
+        var scope = new GrantController.Grant(List.of("public.sample_orders"));
+        try {
+            assertThatThrownBy(() -> registry.discover(actor, "alternate", "public")).isInstanceOf(AccessDeniedException.class);
+            controller.replace("ws_1", "alternate", "usr_1", GrantController.Operation.DISCOVER, scope, adminToken);
+            var tables = registry.discover(actor, "alternate", "public").tables();
+            assertThat(tables).hasSize(1);
+            assertThat(tables.getFirst().columns().getFirst().name()).isEqualTo("alternate_key");
+            assertThat(registry.discover(actor, "pg_local", "public").tables().getFirst().columns())
+                    .extracting("name").contains("order_total").doesNotContain("alternate_key");
+            assertThatThrownBy(() -> registry.authorize(actor,"alternate",false)).isInstanceOf(AccessDeniedException.class);
+            scopedTx.inTenantScope(actor, false, () -> appClient.sql("""
+                    INSERT INTO tenant_credentials(workspace_id,tenant_id,connection_id,credential_id,secret_ref)
+                    VALUES ('ws_1','ten_1','alternate','reader','local:warehouse_reader:fixture_pass')
+                    """).update());
+            var alternate = tenantConnector(registry, actor, "alternate");
+            assertThat(alternate.dryRunExplain("SELECT alternate_key FROM public.sample_orders").valid()).isTrue();
+            assertThat(alternate.dryRunExplain("SELECT order_total FROM public.sample_orders").valid()).isFalse();
+            controller.replace("ws_1","alternate","usr_1",GrantController.Operation.DISCOVER,
+                    new GrantController.Grant(List.of()),adminToken);
+            assertThatThrownBy(() -> registry.discover(actor,"alternate","public")).isInstanceOf(AccessDeniedException.class);
+            var decisions = scopedTx.inTenantScope(actor, true, () -> appClient.sql("""
+                    SELECT decision FROM tenant_audit_events WHERE action='DISCOVER' AND resource_id='alternate'
+                    """).query(String.class).list());
+            assertThat(decisions).contains("ALLOW","DENY");
+        } finally {
+            scopedTx.inWorkspaceScope("ws_1", false, () ->
+                    appClient.sql("DELETE FROM workspace_memberships WHERE principal_id='usr_1'").update());
+        }
+        assertThatThrownBy(() -> controller.replace("ws_1","alternate","usr_1", GrantController.Operation.DISCOVER,
+                scope, adminToken)).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void documentGrantsAreCheckedBeforeRankingAndCanBeRevoked() {
+        var user = ctx("ten_1");
+        var service = new DocumentIngestionService(appClient, scopedTx);
+        var search = new HybridRagService(appClient, scopedTx);
+        service.ingestWorkspaceDocument("ws_1","usr_1","terms","Shared","text/plain","brandforecast");
+        service.ingestTenantDocument(user,"terms","Private","text/plain","brandforecast");
+        assertThat(search.searchScoped(user,"brandforecast",10)).hasSize(2);
+        scopedTx.inTenantScope(user, false, () ->
+                appClient.sql("DELETE FROM tenant_document_grants WHERE document_id='terms'").update());
+        assertThat(search.searchScoped(user,"brandforecast",10)).extracting("scopeKind").containsExactly("WORKSPACE_DOC");
+        scopedTx.inWorkspaceScope("ws_1", false, () ->
+                appClient.sql("DELETE FROM workspace_document_grants WHERE document_id='terms'").update());
+        assertThat(search.searchScoped(user,"brandforecast",10)).isEmpty();
+    }
+
+    @Test
+    void enforcesEndpointPolicyAndTenantLimits() {
+        var remote = new DestinationConnectionRegistry(new ConnectionProfileRepository(appClient, scopedTx),
+                appClient, scopedTx, new PostgresWarehouseDialect(), Set.of("warehouse.example"));
+        try (remote) {
+            remote.validateEndpoint("jdbc:postgresql://warehouse.example/db?sslmode=verify-full");
+            for (String url : List.of("jdbc:postgresql://warehouse.example/db",
+                    "jdbc:postgresql://wrong.example/db?sslmode=verify-full", "jdbc:postgresql://warehouse.example/db?options=custom")) {
+                assertThatThrownBy(() -> remote.validateEndpoint(url)).isInstanceOf(AccessDeniedException.class);
+            }
+        }
+        var tenant = ctx("ten_2");
+        scopedTx.inTenantScope(tenant,false, () -> appClient.sql("""
+                INSERT INTO tenant_quotas(workspace_id,tenant_id,window_key,request_count)
+                SELECT 'ws_1','ten_2','access:' || (floor(extract(epoch from now())/60)::bigint+n),600
+                FROM generate_series(0,1) n
+                ON CONFLICT(workspace_id,tenant_id,window_key) DO UPDATE SET request_count=600
+                """).update());
+        try {
+            assertThatThrownBy(() -> registry.discover(tenant,"pg_local","public"))
+                    .isInstanceOf(AccessDeniedException.class).hasMessageContaining("limit");
+        } finally {
+            scopedTx.inTenantScope(tenant,false, () -> appClient.sql("DELETE FROM tenant_quotas WHERE window_key LIKE 'access:%'").update());
+        }
+    }
+
     @Test
     void endToEndSyncCompileRagAndQueryGeneration() {
         PostgresWarehouseDialect dialect = new PostgresWarehouseDialect();
-        PostgresReadOnlyConnector connector = new PostgresReadOnlyConnector(appClient, dialect);
         SemanticCompilerService compiler = new SemanticCompilerService(MAPPER);
         CatalogAuthoringRepository authoringRepo = new CatalogAuthoringRepository(appClient, scopedTx, compiler, MAPPER);
-        CatalogSyncService syncService = new CatalogSyncService(connector, authoringRepo, appClient, scopedTx, MAPPER);
+        CatalogSyncService syncService = new CatalogSyncService(registry, authoringRepo, appClient, scopedTx, MAPPER);
 
         // 1. Sync sample_orders and attach DIRECT_COLUMN RLS policy
-        SyncSummary sync = syncService.syncSchema("ws_1", "pg_local", "public", "usr_1");
-        assertThat(sync.sourceIds()).contains("src_public_sample_orders");
+        SyncSummary sync = syncService.syncSchema(ctx("ten_1"), "pg_local", "public");
+        assertThat(sync.sourceIds()).containsExactly("src_public_sample_orders");
 
         DataSourceSpec synced = authoringRepo.findLatestDataSource("ws_1", "src_public_sample_orders").orElseThrow();
         DataSourceSpec withRls = new DataSourceSpec(
@@ -189,31 +369,193 @@ class P2P3PostgresIntegrationTest {
                 authoringRepo,
                 new PostgresQueryCompiler(dialect),
                 new FeatureFlagService(appClient, scopedTx),
-                connector,
+                registry,
                 appClient,
                 scopedTx,
                 MAPPER
         );
-        QueryArtifact artifact = qgs.generate(
-                ten1,
-                "pg_local",
-                new StructuredQueryIntent(
-                        "src_public_sample_orders",
-                        List.of(),
-                        List.of(
-                                new SelectItem("src_public_sample_orders", "status", AggregateOp.NONE, "status"),
-                                new SelectItem("src_public_sample_orders", "order_total", AggregateOp.SUM, "total_sales")
-                        ),
-                        List.of(),
-                        List.of("status"),
-                        List.of(),
-                        50
-                ),
-                true
-        );
-
+        var intent = new StructuredQueryIntent("src_public_sample_orders", List.of(), List.of(
+                new SelectItem(null, "status", AggregateOp.NONE, "status"),
+                new SelectItem(null, "order_total", AggregateOp.SUM, "total_sales")
+        ), List.of(), List.of("status"), List.of(), 50);
+        assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, false))
+                .isInstanceOf(AccessDeniedException.class);
+        scopedTx.inTenantScope(ten1, false, () -> {
+            appClient.sql("""
+                    INSERT INTO tenant_memberships (workspace_id, tenant_id, principal_id, role, pii_tier, status)
+                    VALUES ('ws_1','ten_1','usr_1','ANALYST','MASKED','ACTIVE') ON CONFLICT DO NOTHING;
+                    INSERT INTO connection_grants (workspace_id, tenant_id, principal_id, connection_id, operation, object_scope)
+                    VALUES ('ws_1','ten_1','usr_1','pg_local','GENERATE','["src_public_sample_orders"]');
+                    """).update();
+            return null;
+        });
+        assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, false))
+                .isInstanceOf(AccessDeniedException.class);
+        bind(ten1, 1, "ACTIVE", "public.sample_orders");
+        assertThat(qgs.generate(ten1, "pg_local", intent, false).status()).isEqualTo(QueryStatus.READY);
+        assertThatThrownBy(() -> qgs.generate(ten2, "pg_local", intent, false))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, true))
+                .isInstanceOf(AccessDeniedException.class);
+        scopedTx.inTenantScope(ten1, false, () -> {
+            appClient.sql("""
+                    INSERT INTO connection_grants (workspace_id, tenant_id, principal_id, connection_id, operation, object_scope)
+                    VALUES ('ws_1','ten_1','usr_1','pg_local','INSPECT','["src_public_sample_orders"]');
+                    INSERT INTO tenant_credentials (workspace_id, tenant_id, connection_id, credential_id, secret_ref)
+                    VALUES ('ws_1','ten_1','pg_local','inspection','local:warehouse_reader:fixture_pass');
+                    """).update();
+            return null;
+        });
+        QueryArtifact artifact = qgs.generate(ten1, "pg_local", intent, true);
         assertThat(artifact.status()).isEqualTo(QueryStatus.READY);
         assertThat(artifact.checks()).containsEntry("ENGINE_INSPECTION", CheckStatus.PASS);
+        scopedTx.inTenantScope(ten1, false, () ->
+                appClient.sql("DELETE FROM connection_grants WHERE connection_id='pg_local' AND operation='DISCOVER'").update());
+        assertThatThrownBy(() -> registry.discover(ten1, "pg_local", "public")).isInstanceOf(AccessDeniedException.class);
+        scopedTx.inTenantScope(ten1, false, () -> appClient.sql("""
+                INSERT INTO connection_grants(workspace_id,tenant_id,principal_id,connection_id,operation,object_scope)
+                VALUES ('ws_1','ten_1','usr_1','pg_local','DISCOVER','["public.sample_orders"]')
+                """).update());
+        observe(appClient, scopedTx, "ws_1", "pg_local", "changed", "public.sample_orders");
+        assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, false)).isInstanceOf(AccessDeniedException.class);
+        observe(appClient, scopedTx, "ws_1", "pg_local", "fixture", "tenant_schema.orders");
+        bind(ten1, 2, "ACTIVE", "tenant_schema.orders");
+        assertThat(qgs.generate(ten1, "pg_local", intent, false).queryText())
+                .contains("\"tenant_schema\".\"orders\"");
+        bind(ten1, 3, "REVOKED", "tenant_schema.orders");
+        assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, false))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void refreshesPrincipalScopeAndProfileWithoutFallingBackToOlderBindings() {
+        var first = ctx("ten_1");
+        var second = new RequestSecurityContext("ws_1", "ten_1", "usr_2", first.roles(), Map.of(), false,
+                PiiTier.MASKED, "req_2", 1L, first.expiresAt());
+        JdbcClient.create(adminPool).sql("""
+                INSERT INTO principals (principal_id, issuer, subject, principal_kind, display_name)
+                VALUES ('usr_2', 'http://localhost:8180/realms/translator', 'sub_2', 'HUMAN', 'Viewer');
+                INSERT INTO connection_profiles (workspace_id, connection_id, engine, dialect, endpoint_uri, sharing_policy, status)
+                VALUES ('ws_1','restricted','POSTGRES','POSTGRES','jdbc:postgresql://localhost:1/offline','DEDICATED_CREDENTIALS','ACTIVE');
+                INSERT INTO tenant_memberships (workspace_id, tenant_id, principal_id, role, pii_tier, status) VALUES
+                    ('ws_1','ten_1','usr_1','ANALYST','MASKED','ACTIVE'),
+                    ('ws_1','ten_1','usr_2','ANALYST','MASKED','ACTIVE')
+                ON CONFLICT DO NOTHING;
+                INSERT INTO connection_grants (workspace_id, tenant_id, principal_id, connection_id, operation, object_scope) VALUES
+                    ('ws_1','ten_1','usr_1','restricted','GENERATE','["orders"]'),
+                    ('ws_1','ten_1','usr_2','restricted','GENERATE','["buyers"]');
+                INSERT INTO customer_connection_bindings
+                    (workspace_id, tenant_id, connection_id, schema_fingerprint, table_mappings, status)
+                VALUES ('ws_1','ten_1','restricted','fixture','{"orders":"shop.orders","buyers":"shop.buyers"}','ACTIVE');
+                """).update();
+        observe(appClient, scopedTx, "ws_1", "restricted", "fixture", "shop.orders", "shop.buyers");
+        assertThat(registry.authorize(first, "restricted", false).mappings()).containsExactlyEntriesOf(Map.of("orders", "shop.orders"));
+        scopedTx.inTenantScope(first, false, () -> appClient.sql("""
+                INSERT INTO tenant_features(workspace_id,tenant_id,feature_key,enabled)
+                VALUES ('ws_1','ten_1','connector.postgres',false)
+                """).update());
+        try {
+            assertThatThrownBy(() -> registry.authorize(first, "restricted", false)).isInstanceOf(AccessDeniedException.class);
+        } finally {
+            scopedTx.inTenantScope(first, false, () ->
+                    appClient.sql("DELETE FROM tenant_features WHERE feature_key='connector.postgres'").update());
+        }
+        assertThat(registry.authorize(second, "restricted", false).mappings()).containsExactlyEntriesOf(Map.of("buyers", "shop.buyers"));
+        var elevated = new RequestSecurityContext("ws_1", "ten_1", "usr_2", second.roles(), Map.of(), false,
+                PiiTier.UNMASKED, "req_raw", 1L, second.expiresAt());
+        scopedTx.inTenantScope(second, false, () -> appClient.sql("""
+                UPDATE tenant_memberships SET pii_tier='UNMASKED' WHERE principal_id='usr_2'
+                """).update());
+        assertThat(registry.authorize(elevated, "restricted", false).unmasked()).isEmpty();
+        scopedTx.inTenantScope(second, false, () -> appClient.sql("""
+                INSERT INTO connection_grants(workspace_id,tenant_id,principal_id,connection_id,operation,object_scope)
+                VALUES ('ws_1','ten_1','usr_2','restricted','UNMASK','["buyers"]')
+                """).update());
+        assertThat(registry.authorize(elevated, "restricted", false).unmasked()).containsExactly("buyers");
+        assertThat(registry.authorize(second, "restricted", false).unmasked()).isEmpty();
+        scopedTx.inTenantScope(second, false, () -> appClient.sql("""
+                DELETE FROM connection_grants WHERE connection_id='restricted' AND principal_id='usr_2'
+                """).update());
+        assertThatThrownBy(() -> registry.authorize(second, "restricted", false))
+                .isInstanceOf(AccessDeniedException.class);
+        scopedTx.inWorkspaceScope("ws_1", false, () ->
+                appClient.sql("UPDATE connection_profiles SET status='DISABLED' WHERE connection_id='restricted'").update());
+        assertThatThrownBy(() -> registry.authorize(first, "restricted", false))
+                .isInstanceOf(AccessDeniedException.class);
+        scopedTx.inWorkspaceScope("ws_1", false, () ->
+                appClient.sql("UPDATE connection_profiles SET status='ACTIVE' WHERE connection_id='restricted'").update());
+        assertThat(registry.authorize(first, "restricted", false).mappings()).hasSize(1);
+        scopedTx.inTenantScope(first, false, () -> appClient.sql("""
+                INSERT INTO customer_connection_bindings
+                    (workspace_id, tenant_id, connection_id, binding_version, schema_fingerprint, table_mappings, status)
+                VALUES ('ws_1','ten_1','restricted',2,'drift','{"orders":"shop.orders"}','DRIFTED')
+                """).update());
+        assertThatThrownBy(() -> registry.authorize(first, "restricted", false))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void rotatesCredentialsAndRefusesDisabledTenantFallback() throws Exception {
+        var tenant = ctx("ten_1");
+        scopedTx.inWorkspaceScope("ws_1", false, () -> {
+            appClient.sql("""
+                    INSERT INTO connection_profiles (workspace_id, connection_id, engine, dialect, endpoint_uri, sharing_policy, status)
+                    SELECT workspace_id,'shared',engine,dialect,endpoint_uri,'SHARED_LOGICAL',status
+                    FROM connection_profiles WHERE connection_id='pg_local';
+                    INSERT INTO workspace_credentials (workspace_id, connection_id, credential_id, secret_ref)
+                    VALUES ('ws_1','shared','metadata','local:warehouse_reader:fixture_pass');
+                    """).update();
+            return null;
+        });
+        assertThatThrownBy(() -> tenantConnector(registry, tenant, "shared")).isInstanceOf(AccessDeniedException.class);
+        scopedTx.inWorkspaceScope("ws_1", false, () ->
+                appClient.sql("UPDATE workspace_credentials SET dedicated_only=false WHERE connection_id='shared'").update());
+        var shared = tenantConnector(registry, tenant, "shared");
+        assertThat(shared.introspectSchema("public")).hasSize(1);
+        scopedTx.inTenantScope(tenant, false, () -> appClient.sql("""
+                INSERT INTO tenant_credentials (workspace_id, tenant_id, connection_id, credential_id, secret_ref)
+                VALUES ('ws_1','ten_1','shared','dedicated','local:warehouse_reader:fixture_pass')
+                """).update());
+        var dedicated = tenantConnector(registry, tenant, "shared");
+        assertThat(dedicated).isNotSameAs(shared);
+        assertThat(shared.dryRunExplain("SELECT 1").valid()).isFalse();
+        scopedTx.inTenantScope(tenant, false, () ->
+                appClient.sql("UPDATE tenant_credentials SET rotation_version=2 WHERE connection_id='shared'").update());
+        var rotated = tenantConnector(registry, tenant, "shared");
+        assertThat(rotated).isNotSameAs(dedicated);
+        scopedTx.inTenantScope(tenant, false, () ->
+                appClient.sql("UPDATE tenant_credentials SET rotation_version=3 WHERE connection_id='shared'").update());
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            var requests = java.util.stream.IntStream.range(0, 12)
+                    .mapToObj(i -> workers.submit(() -> tenantConnector(registry, tenant, "shared"))).toList();
+            var replacement = requests.getFirst().get(10, java.util.concurrent.TimeUnit.SECONDS);
+            for (var request : requests) assertThat(request.get()).isSameAs(replacement);
+            assertThat(rotated.dryRunExplain("SELECT 1").valid()).isFalse();
+            rotated = replacement;
+        }
+        assertThat(rotated.dryRunExplain("SELECT 1").valid()).isTrue();
+        scopedTx.inTenantScope(tenant, false, () ->
+                appClient.sql("UPDATE tenant_credentials SET enabled=false WHERE connection_id='shared'").update());
+        assertThatThrownBy(() -> tenantConnector(registry, tenant, "shared")).isInstanceOf(AccessDeniedException.class);
+        assertThat(rotated.dryRunExplain("SELECT 1").valid()).isFalse();
+        scopedTx.inTenantScope(ctx("ten_2"),false, () -> appClient.sql("""
+                INSERT INTO tenant_credentials(workspace_id,tenant_id,connection_id,credential_id,secret_ref)
+                VALUES ('ws_1','ten_2','shared','other','local:second_reader:second_pass')
+                """).update());
+        var other = tenantConnector(registry, ctx("ten_2"), "shared");
+        assertThat(other.dryRunExplain("SELECT order_total FROM sample_orders").valid()).isTrue();
+        assertThatThrownBy(() -> tenantConnector(registry, tenant, "shared")).isInstanceOf(AccessDeniedException.class);
+    }
+
+    private static void bind(RequestSecurityContext ctx, int version, String status, String table) {
+        scopedTx.inTenantScope(ctx, false, () -> {
+            appClient.sql("""
+                    INSERT INTO customer_connection_bindings
+                        (workspace_id, tenant_id, connection_id, binding_version, schema_fingerprint, table_mappings, status)
+                    VALUES ('ws_1','ten_1','pg_local',?,(SELECT source_fingerprint FROM schema_sync_runs WHERE connection_id='pg_local' ORDER BY observed_at DESC LIMIT 1),jsonb_build_object('src_public_sample_orders', ?::text),?)
+                    """).param(version).param(table).param(status).update();
+            return null;
+        });
     }
 
     @Test
@@ -226,10 +568,11 @@ class P2P3PostgresIntegrationTest {
                 Map.of("orders", orders, "customers", customers),
                 List.of(new AcceptedRelationship("buyer", "orders", "customers", "INNER",
                         "customer_id", "customer_id", Cardinality.MANY_TO_ONE)));
+        var tables = Map.of("orders", "pg_temp.orders", "customers", "pg_temp.customers");
         var unsafe = new StructuredQueryIntent("orders", List.of("buyer"),
                 List.of(new SelectItem("customers", "credit", AggregateOp.SUM, "total")),
                 List.of(), List.of(), List.of(), 10);
-        var rejected = compiler.compile(tenant, catalog, "pg_local", "scope", unsafe, Map.of()).artifact();
+        var rejected = compiler.compile(tenant, catalog, "pg_local", "scope", unsafe, tables).artifact();
         assertThat(rejected.status()).isEqualTo(QueryStatus.UNSUPPORTED);
         assertThat(rejected.queryText()).isNull();
 
@@ -239,7 +582,7 @@ class P2P3PostgresIntegrationTest {
                 new SelectItem("orders", "amount", AggregateOp.SUM, "sales"),
                 new SelectItem("customers", "credit", AggregateOp.MAX, "max_credit")),
                 List.of(), List.of("amount"), List.of(), 10);
-        var query = compiler.compile(tenant, catalog, "pg_local", "scope", safe, Map.of()).artifact();
+        var query = compiler.compile(tenant, catalog, "pg_local", "scope", safe, tables).artifact();
         assertThat(query.status()).isEqualTo(QueryStatus.READY);
         scopedTx.inTenantScope(tenant, false, () -> {
             appClient.sql("""

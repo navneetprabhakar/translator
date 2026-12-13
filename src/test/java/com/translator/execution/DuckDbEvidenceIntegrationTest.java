@@ -1,10 +1,9 @@
 package com.translator.execution;
 
-import com.translator.analysis.MetricsAnalyserService;
 import com.translator.analysis.MetricsAnalyserService.DecompositionResult;
-import com.translator.connector.DuckDbReadOnlyConnector;
+import com.translator.analysis.MetricsAnalyserService;
 import com.translator.connector.DuckDbReadOnlyConnector.BoundedExecutionResult;
-import com.translator.connector.DuckDbWarehouseDialect;
+import com.translator.connector.DuckDbReadOnlyConnector;
 import com.translator.connector.WarehouseConnector.DiscoveredTable;
 import com.translator.connector.WarehouseConnector.ExplainResult;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
@@ -14,8 +13,8 @@ import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.RlsMode;
 import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
 import com.translator.onboarding.CatalogSpecModels.WorkspacePolicySpec;
-import com.translator.query.PostgresQueryCompiler;
 import com.translator.query.PostgresQueryCompiler.CompilationOutcome;
+import com.translator.query.PostgresQueryCompiler;
 import com.translator.query.QueryContractModels.AggregateOp;
 import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.QueryStatus;
@@ -96,7 +95,7 @@ class DuckDbEvidenceIntegrationTest {
                             ),
                             List.of(), List.of("period_tag"), List.of(), 50
                     ),
-                    Map.of()
+                    Map.of("src_orders", "main.orders")
             );
 
             QueryArtifact artifact = compiled.artifact();

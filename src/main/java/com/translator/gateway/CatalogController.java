@@ -1,13 +1,13 @@
 package com.translator.gateway;
 
 import com.translator.onboarding.CatalogAuthoringRepository;
-import com.translator.onboarding.CatalogSyncService;
 import com.translator.onboarding.CatalogSyncService.SyncSummary;
+import com.translator.onboarding.CatalogSyncService;
 import com.translator.onboarding.SemanticCompilerService.CompilationResult;
-import com.translator.rag.DocumentIngestionService;
 import com.translator.rag.DocumentIngestionService.IngestResult;
-import com.translator.rag.HybridRagService;
+import com.translator.rag.DocumentIngestionService;
 import com.translator.rag.HybridRagService.RetrievedHit;
+import com.translator.rag.HybridRagService;
 import com.translator.state.security.RequestSecurityContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -61,7 +61,7 @@ public class CatalogController {
             Authentication authentication
     ) {
         RequestSecurityContext ctx = requireStewardOrAdmin(authentication, workspaceId);
-        return syncService.syncSchema(ctx.workspaceId(), connectionId, schemaPattern, ctx.principalId());
+        return syncService.syncSchema(ctx, connectionId, schemaPattern);
     }
 
     @PostMapping("/catalog/publish")

@@ -75,6 +75,14 @@ public class ScopedTransactionExecutor {
         });
     }
 
+    <T> T inIdentityScope(String workspace, String tenant, Supplier<T> lookup) {
+        return readOnlyTemplate.execute(status -> {
+            setLocalConfig("app.workspace_id", workspace);
+            setLocalConfig("app.tenant_id", tenant);
+            return lookup.get();
+        });
+    }
+
     private void setLocalConfig(String settingName, String value) {
         jdbcClient.sql("SELECT set_config(?, ?, true)")
                 .param(settingName)

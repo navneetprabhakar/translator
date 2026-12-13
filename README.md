@@ -1,103 +1,152 @@
-# Governed Query Platform (`governed-query-platform`)
+# Governed Query Platform
 
-A Java 21 / Spring Boot multi-tenant Text-to-SQL and governed query-generation platform. Deterministic Java code enforces authentication, PostgreSQL Row-Level Security (RLS), catalog compilation, and parameterized query generation, while LLMs are restricted to intent resolution against scoped knowledge.
+Turn a question or a structured request into a parameterized PostgreSQL query. An analyst can review the SQL, referenced sources, parameters and validation results before deciding whether to use it. The query endpoints return an artifact. They do **not** run the query or return sales figures.
 
-## Tech Stack
+The current development target is PostgreSQL. The service uses Java 21, Spring Boot 4.2.0, Spring AI 2.1.0, Spring JDBC and Flyway. The application database stores the catalog, business documents and query history. The destination database supplies warehouse metadata and optional plan inspection.
 
-- **Language & Runtime:** Java 21
-- **Framework:** Spring Boot `4.2.0` (Web MVC, JDBC / `JdbcClient`, Security OAuth2 Resource Server, Validation, Actuator)
-- **AI Integration:** Spring AI `2.1.0` (OpenAI & Anthropic model starters)
-- **Database & Migrations:** PostgreSQL (`pgvector/pgvector:pg17`) + Flyway (`V1`–`V3`)
-- **Testing:** JUnit 5, AssertJ, Spring `@WebMvcTest`, Testcontainers PostgreSQL
+## Try it without an identity provider or model key
 
-## Project Structure
+Install JDK 21 and Maven, start Docker, and run these commands from the repository root.
 
-```text
-src/main/java/com/translator/
-├── TranslatorApplication.java          # Spring Boot entry point
-├── connector/                          # WarehouseConnector & WarehouseDialect SPIs + PostgreSQL adapter
-├── gateway/                            # REST controllers, SecurityConfig, JWT SecurityContextResolver
-├── onboarding/                         # Schema sync, catalog authoring repository, deterministic SemanticCompiler
-├── query/                              # Typed Query-IR (QueryContract), PostgresQueryCompiler, NL ask flow
-├── rag/                                # Bounded W/WT document ingestion & scoped RRF hybrid search
-├── runtime/                            # Spring AI ToolContext / returnDirect verification helper
-└── state/
-    ├── repository/                     # Connection profiles and layered FeatureFlagService
-    └── security/                       # PiiTier, RequestSecurityContext, ScopedTransactionExecutor (RLS)
-
-src/main/resources/
-├── application.yml                     # Runtime configuration & env var defaults
-└── db/migration/
-    ├── V1__p1_foundation.sql           # Tenancy, credentials, flags, audit tables, forced RLS
-    ├── V2__p2_discovery_and_rag.sql    # Schema sync, catalog snapshots, pgvector RAG tables, forced RLS
-    └── V3__p3_query_contracts.sql      # Request scopes, QueryContracts, QueryArtifacts, forced RLS
+```bash
+mvn -version
+mvn -B -Dtest=PostgresQueryCompilerTest test
+mvn -B -Dtest=P2P3PostgresIntegrationTest test
 ```
 
-Further design documentation is available in:
-- [docs/PRD.md](docs/PRD.md)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- [docs/JAVA_COMPONENT_BLUEPRINT.md](docs/JAVA_COMPONENT_BLUEPRINT.md)
+The first suite exercises SQL generation without Docker. The second uses disposable PostgreSQL 17 with pgvector and provisions its own sample data. Check that **Skipped is zero**. The [integration fixture](src/test/java/com/translator/state/P2P3PostgresIntegrationTest.java) shows the required catalog approvals, grants, mappings, document ingestion and inspection.
 
-## Getting Started
+| Use case | Expected behavior |
+| --- | --- |
+| Group gross sales by order status | Emit a tenant-filtered sum grouped by status. |
+| Add a second order for the same buyer | Sales rise from 10 to 30. Maximum customer credit stays 100. |
+| Sum customer credit once per customer after joining orders | Refuse the unsafe sum with `UNSUPPORTED` and no SQL. The compiler cannot infer a deduplication rule. |
+| Search for a private tenant definition | Only the owning tenant sees that document. |
 
-### 1. Start Local Infrastructure
+Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
 
-Docker Compose starts PostgreSQL (`pgvector/pgvector:pg17` on port `5432`, initialized with the non-superuser `translator_app` role via `docker/postgres/init-roles.sql`) and Keycloak (`26.0` on port `8180`):
+## Run the HTTP service locally
 
 ```bash
 docker compose up -d
-```
-
-### 2. Configuration
-
-Defaults in `src/main/resources/application.yml` can be overridden via environment variables:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `DB_URL` | `jdbc:postgresql://localhost:5432/translator` | Application JDBC URL |
-| `DB_USERNAME` | `translator_app` | Non-superuser runtime DB user (subject to `FORCE ROW LEVEL SECURITY`) |
-| `DB_PASSWORD` | `translator_app_dev` | Runtime DB password |
-| `FLYWAY_USER` | `translator_admin` | Flyway migration user |
-| `FLYWAY_PASSWORD` | `translator_admin_dev` | Flyway migration password |
-| `OIDC_ISSUER_URI` | `http://localhost:8180/realms/translator` | OAuth2 JWT issuer URI |
-| `DEV_HEADER_AUTH_ENABLED` | `false` | Enables HTTP Basic instead of JWT for local dev when `true` |
-| `OPENAI_API_KEY` | `disabled-local-key` | OpenAI API key for Spring AI |
-| `ANTHROPIC_API_KEY` | `disabled-local-key` | Anthropic API key for Spring AI |
-
-### 3. Build & Run
-
-```bash
+docker compose ps
 mvn spring-boot:run
 ```
 
-### 4. Run Tests
+In a second terminal run `curl -fsS http://localhost:8080/actuator/health`. Use `Ctrl-C` in the first terminal and `docker compose down` when finished. Compose retains the PostgreSQL data volume. The development defaults in [compose.yaml](compose.yaml) are for local use only.
+
+| Setting | Purpose |
+| --- | --- |
+| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | Application PostgreSQL on port 5432. Keep the runtime role `translator_app` subject to forced RLS. |
+| `FLYWAY_USER`, `FLYWAY_PASSWORD` | Migration account. Match the Compose admin password if overriding it. |
+| `OIDC_ISSUER_URI` | Defaults to `http://localhost:8180/realms/translator`. |
+| `OIDC_AUDIENCE` | Expected audience, default `translator`. |
+| `POSTGRES_ALLOWED_HOSTS` | Comma-separated exact destination hosts. Defaults to `localhost,127.0.0.1`. Remote URLs require `?sslmode=verify-full`. Other driver options are refused. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Only needed for model-backed workflows. The ask endpoint uses the first configured chat model. |
+
+**Compose starts infrastructure only.** It does not import a Keycloak realm, seed a workspace, approve catalog entries or provision a warehouse. The quickstart tests above work from an empty checkout. The HTTP examples below assume a provisioned environment.
+
+1. Configure the issuer and a client that issues signed access tokens with `sub`, `workspace_id`, `tenant_id`, expiry and a top-level `roles` list. The verified `iss` and `sub` must match one principal. Include the configured audience in `aud` and the tenant’s integer `policy_revision`. Optional `row_scope_claims` accept string lists such as `{"region":["south","west"]}`. G2 still needs to compile those claims into SQL. Do not rely on region filtering yet. Keep JWT authentication enabled.
+2. Provision the workspace, tenant, principal, active tenant membership and active PostgreSQL connection. Workspace roles also require a current workspace membership. The resolver intersects directory roles with token roles. Use a separate read-only warehouse account. Discovery reads a workspace credential. Inspection uses a tenant credential or an explicitly shared credential on a shared profile.
+3. Enable `discovery.schema_sync` and give the steward an exact `DISCOVER` grant. A steward can sync metadata using `POST /connections/pg_local/sync?schemaPattern=public` under the workspace URL below. A first sync creates drafts. Approve the source and its row policy, then call `POST /catalog/publish`. The approval and binding steps currently need administrative provisioning outside the HTTP API.
+4. Give the principal a `GENERATE` grant scoped to the approved source IDs. Grant scopes are JSON arrays of logical IDs such as `["src_public_sample_orders"]`. An empty grant scope authorizes no sources. If the profile has a nonempty `allowed_objects` list, use physical `schema.table` names there. The newest tenant binding must be active, match the latest successful observation’s schema fingerprint and endpoint and explicitly map each source, including lookup dependencies, to its physical table. For example, `{"src_public_sample_orders":"public.sample_orders"}`. Inspection also requires `INSPECT`, the `query.engine_inspection` flag and a working destination credential.
+
+## Use the API
+
+Set `TOKEN` to a valid access token in your shell. Use the workspace in that token. The examples assume the sample catalog from the integration fixture has been provisioned independently.
 
 ```bash
-mvn test
+API=http://localhost:8080/api/v1
+WS="$API/workspaces/ws_1"
+api() {
+  curl --fail-with-body -sS -H "Authorization: Bearer ${TOKEN:?Set TOKEN first}" \
+    -H 'Content-Type: application/json' "$@"
+}
+api "$API/context"
+api "$WS/connections"
 ```
 
-Unit and `@WebMvcTest` security tests run without Docker. PostgreSQL Testcontainers integration suites (`RlsIsolationIntegrationTest`, `P2P3PostgresIntegrationTest`) use `@Testcontainers(disabledWithoutDocker = true)` and run automatically when Docker is available.
+### Authorize an analyst
 
-## REST API Overview
+A workspace administrator replaces one principal’s grant in the current tenant. The path uses the application principal ID. Pass an empty `objects` array to revoke. Give discovery to the person running the sync. This example assumes one person handles both steps.
 
-All `/api/**` endpoints require authentication (stateless OAuth2 JWT by default); `/actuator/health` and `/actuator/info` are permitted.
+```bash
+GRANTS="$WS/connections/pg_local/grants/usr_1"
+api -X PUT "$GRANTS/DISCOVER" -d '{"objects":["public.sample_orders"]}'
+api -X PUT "$GRANTS/GENERATE" -d '{"objects":["src_public_sample_orders"]}'
+api -X PUT "$GRANTS/INSPECT" -d '{"objects":["src_public_sample_orders"]}'
+```
 
-### Gateway & Connections (`WorkspaceController` — `/api/v1`)
-- `GET /api/v1/context` — Resolve and return the verified `RequestSecurityContext`
-- `GET /api/v1/workspaces/{workspaceId}/connections` — List workspace connection profiles
-- `POST /api/v1/workspaces/{workspaceId}/connections` — Create/upsert a connection profile (`WORKSPACE_ADMIN` required)
-- `GET /api/v1/workspaces/{workspaceId}/connections/{connectionId}/schema` — Introspect warehouse schema (feature-flagged via `discovery.schema_sync`)
+Only `DISCOVER` uses physical names. The other operations use logical source IDs. Raw masked fields require `UNMASK` for the source and `UNMASKED` in both token and tenant membership. The experimental evidence path also checks `EXECUTE` and separately `EXPORT`.
 
-### Catalog & Scoped RAG (`CatalogController` — `/api/v1/workspaces/{workspaceId}`)
-- `POST /api/v1/workspaces/{workspaceId}/connections/{connectionId}/sync` — Sync schema metadata (steward/admin)
-- `POST /api/v1/workspaces/{workspaceId}/catalog/publish` — Compile and publish a deterministic `CatalogSnapshot` (steward/admin)
-- `POST /api/v1/workspaces/{workspaceId}/documents` — Ingest workspace-scoped (`W`) document (steward/admin)
-- `POST /api/v1/workspaces/{workspaceId}/rag/search` — Scoped hybrid RAG search (RRF, `k = 60`)
+**Upgrading from V4.** Flyway V5 grants no new principal access. Re-sync the permitted objects, review the resulting fingerprint and create a new active binding for each tenant. Old observations lack an endpoint hash. Existing documents need explicit reader grants. Regenerate old artifacts before using the experimental evidence path.
 
-### Query Generation (`QueryController` — `/api/v1/workspaces/{workspaceId}/queries`)
-- `POST /api/v1/workspaces/{workspaceId}/queries/compile` — Compile a `StructuredQueryIntent` into a `QueryArtifact`
-- `POST /api/v1/workspaces/{workspaceId}/queries/ask` — Resolve natural language via scoped RAG + LLM into `StructuredQueryIntent` and compile into a `QueryArtifact`
+### Compile sales by status without an LLM
 
-## Author
+```bash
+api "$WS/queries/compile" --data-binary @- <<'JSON'
+{
+  "connectionId": "pg_local",
+  "inspectEngine": false,
+  "intent": {
+    "primarySourceId": "src_public_sample_orders",
+    "select": [
+      {"column": "status", "agg": "NONE", "alias": "status"},
+      {"column": "order_total", "agg": "SUM", "alias": "total_sales"}
+    ],
+    "groupBy": ["status"],
+    "limit": 50
+  }
+}
+JSON
+```
 
-- `navneet.prabhakar`
+For the sample catalog a `READY` artifact contains SQL equivalent to the following.
+
+```sql
+SELECT t0."status" AS "status", SUM(t0."order_total") AS "total_sales"
+FROM "public"."sample_orders" t0
+WHERE t0."tenant_id" = :sys_tenant_id
+GROUP BY t0."status"
+LIMIT 50
+```
+
+The server owns `sys_tenant_id`. Do not send scope fields in the request. Set `inspectEngine` to true to request PostgreSQL `EXPLAIN`. Check `checks.ENGINE_INSPECTION` separately. A valid plan does not prove a business calculation is correct.
+
+### Add a business definition and ask a question
+
+Workspace uploads require `STEWARD` or `WORKSPACE_ADMIN`. New documents grant search access to their creator. Other readers need explicit entries in `workspace_document_grants` or `tenant_document_grants`. This endpoint accepts text in JSON, not a binary attachment.
+
+```bash
+api "$WS/documents" -d '{
+  "documentId":"sales_terms", "title":"Gross sales", "mediaType":"text/markdown",
+  "text":"Gross sales means SUM(order_total) from src_public_sample_orders before refunds. Group by status."
+}'
+api "$WS/rag/search" -d '{"query":"gross sales","limit":5}'
+api "$WS/queries/ask" -d '{
+  "connectionId":"pg_local", "question":"Show gross sales by status.", "inspectEngine":false
+}'
+```
+
+Treat the English question as an example. The model can return a different interpretation or fail to find sufficient context. Review the retrieved definition before using model output. Retrieval currently uses aliases and PostgreSQL full-text search. A document can guide interpretation but cannot grant access or approve a join.
+
+| Result | What to do |
+| --- | --- |
+| `READY` | Review SQL, citations and checks. No result rows have been fetched. |
+| `CLARIFICATION_REQUIRED` | Correct unknown sources, aliases or missing grouping keys. |
+| `UNSUPPORTED` | Revisit the measure grain or join path. |
+| `DENIED` or HTTP 403 | Check policy, grants, credentials and the latest binding with the administrator. |
+| `VALIDATION_FAILED` | Review the inspection failure and destination schema before retrying. |
+
+## Troubleshooting
+
+- **401 on `/api/v1/context`** — Check the token, issuer and expiry. A running Keycloak container alone does not create the realm.
+- **404 on a workspace URL** — Compare the path with the workspace reported by `/api/v1/context`.
+- **403 after a schema change** — Check the highest binding version. A revoked or drifted version blocks older active mappings. Review and publish a new verified binding.
+- **Generation works but inspection does not** — Check the flag, separate inspection grant and credential. Sharing requires both `SHARED_LOGICAL` and `dedicated_only=false` on the workspace credential. A disabled tenant credential blocks fallback.
+
+## Scope and references
+
+The default service disables analytical routes and MCP. The optional MCP integration uses the verified JWT context only. Standalone signed context headers are no longer accepted. DuckDB evidence tests, agent orchestration and MCP remain experimental. Graph-backed retrieval, additional production dialects, inferred relationships and automated column descriptions remain planned. See the [remediation checklist](docs/POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md), [PRD](docs/PRD.md), [architecture](docs/ARCHITECTURE.md) and [Java component blueprint](docs/JAVA_COMPONENT_BLUEPRINT.md).
+
+Maintainer — navneet.prabhakar

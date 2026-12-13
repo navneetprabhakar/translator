@@ -59,6 +59,8 @@ public class DocumentIngestionService {
                         """)
                         .param(workspaceId).param(documentId).param(title).param(mediaType).param(ownerId)
                         .update();
+                jdbcClient.sql("INSERT INTO workspace_document_grants (workspace_id, document_id, principal_id) VALUES (?,?,?)")
+                        .param(workspaceId).param(documentId).param(ownerId).update();
             } else {
                 jdbcClient.sql("""
                         UPDATE workspace_documents SET title = ?, media_type = ?, latest_version = ?
@@ -128,6 +130,8 @@ public class DocumentIngestionService {
                         .param(context.workspaceId()).param(context.tenantId()).param(documentId)
                         .param(title).param(mediaType).param(context.principalId())
                         .update();
+                jdbcClient.sql("INSERT INTO tenant_document_grants (workspace_id, tenant_id, document_id, principal_id) VALUES (?,?,?,?)")
+                        .param(context.workspaceId()).param(context.tenantId()).param(documentId).param(context.principalId()).update();
             } else {
                 jdbcClient.sql("""
                         UPDATE tenant_documents SET title = ?, media_type = ?, latest_version = ?

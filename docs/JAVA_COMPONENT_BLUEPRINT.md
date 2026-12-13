@@ -12,6 +12,8 @@ Companions: [Product requirements](PRD.md) | [Architecture](ARCHITECTURE.md)
 
 Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
 
+G1 uses `PrincipalDirectory` for issuer and subject mapping, `GrantController` for scoped grant replacement, `DestinationConnectionRegistry` for discovery and binding resolution, `AccessLedger` for bounded accounting and decisions, and `ArtifactAccess` for evidence permissions. The current JWT resolver preserves row claims. Their compilation belongs to G2.
+
 ## 1. Purpose and Scope
 
 - **Product goal:** Build a Java 21 multi-tenant Text-to-SQL translator and governed analytical platform. The system auto-discovers database tables, ingests business logic into RAG, fetches data from multiple sources, analyzes metrics, and runs deterministic `T0`–`T3` Root Cause Analysis (RCA).
@@ -27,7 +29,7 @@ Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PAT
 - **Java design:**
   - Start with typed in-process Java service interfaces (`GovernanceService`) for the core build.
   - Wrap those same services with an HTTP/SSE MCP adapter (official Java MCP SDK or Spring AI MCP) when external clients or split processes need access.
-- **Security rule:** Never expose `workspace_id`, `tenant_id`, or `scopeId` in MCP tool schemas. Pass `RequestSecurityContext` out-of-band via Java context or signed HTTP headers (`X-Security-Context`).
+- **Security rule:** Never expose `workspace_id`, `tenant_id`, or `scopeId` in MCP tool schemas. Resolve the current authenticated JWT via `SecurityContextResolver`. Standalone context headers are disabled.
 - **Key risk:** Spring AI MCP APIs change quickly across releases. Keep MCP tool wrappers thin over pure Java domain services.
 
 ### 2.2 Data Ingestion and Retrieval (RAG)

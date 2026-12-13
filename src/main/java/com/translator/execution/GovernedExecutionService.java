@@ -1,13 +1,12 @@
 package com.translator.execution;
 
 import com.translator.ContentHash;
-import com.translator.connector.DuckDbReadOnlyConnector;
 import com.translator.connector.DuckDbReadOnlyConnector.BoundedExecutionResult;
+import com.translator.connector.DuckDbReadOnlyConnector;
 import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.QueryStatus;
 import com.translator.query.QueryContractModels.TypedParam;
 import com.translator.runtime.AgentContracts.EvidencePreview;
-import com.translator.state.repository.FeatureFlagService;
 import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -30,20 +29,20 @@ import java.util.UUID;
 @Service
 public class GovernedExecutionService {
 
-    private final FeatureFlagService featureFlags;
+    private final ArtifactAccess access;
     private final EvidenceStoreService evidenceStore;
     private final JdbcClient jdbcClient;
     private final ScopedTransactionExecutor tx;
     private final ObjectMapper objectMapper;
 
     public GovernedExecutionService(
-            FeatureFlagService featureFlags,
+            ArtifactAccess access,
             EvidenceStoreService evidenceStore,
             JdbcClient jdbcClient,
             ScopedTransactionExecutor tx,
             ObjectMapper objectMapper
     ) {
-        this.featureFlags = featureFlags;
+        this.access = access;
         this.evidenceStore = evidenceStore;
         this.jdbcClient = jdbcClient;
         this.tx = tx;
@@ -98,9 +97,7 @@ public class GovernedExecutionService {
             QueryArtifact ignoredCallerArtifact,
             int maxRows
     ) {
-        if (!featureFlags.isFeatureEnabled(ctx, "execution.enabled")) {
-            throw new SecurityException("Warehouse execution is disabled for this workspace/tenant");
-        }
+        access.require(ctx, fetchRef, null, false);
         QueryArtifact storedArtifact = loadVerifiedFetchContract(ctx, fetchRef);
         String executionRef = "exec_" + UUID.randomUUID();
         Map<String, Object> boundParams = buildBoundParameters(ctx, storedArtifact);

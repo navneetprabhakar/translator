@@ -37,6 +37,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class PostgresQueryCompilerTest {
 
+    private static final Map<String, String> TABLES = Map.of(
+            "src_orders", "analytics.public.orders", "src_order_items", "analytics.public.order_items",
+            "src_customers", "analytics.public.customers");
     private final PostgresQueryCompiler compiler = new PostgresQueryCompiler(new PostgresWarehouseDialect());
 
     @Test
@@ -56,7 +59,7 @@ class PostgresQueryCompilerTest {
                 100
         );
 
-        CompilationOutcome outcome = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", intent, Map.of());
+        CompilationOutcome outcome = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", intent, TABLES);
         QueryArtifact artifact = outcome.artifact();
 
         assertThat(artifact.status()).isEqualTo(QueryStatus.READY);
@@ -85,7 +88,7 @@ class PostgresQueryCompilerTest {
                 new StructuredQueryIntent("src_orders", List.of(),
                         List.of(new SelectItem("src_orders", "tenant_id", AggregateOp.NONE, "tenant_id")),
                         List.of(), List.of(), List.of(), 10),
-                Map.of()
+                TABLES
         );
         assertThat(filterOnlySelect.artifact().status()).isEqualTo(QueryStatus.DENIED);
 
@@ -96,7 +99,7 @@ class PostgresQueryCompilerTest {
                         List.of(new SelectItem("src_orders", "status", AggregateOp.NONE, "status")),
                         List.of(new FilterItem("src_orders", "internal_secret", FilterOp.EQ, "x")),
                         List.of(), List.of(), 10),
-                Map.of()
+                TABLES
         );
         assertThat(forbiddenFilter.artifact().status()).isEqualTo(QueryStatus.DENIED);
 
@@ -106,8 +109,12 @@ class PostgresQueryCompilerTest {
                 List.of(new SelectItem("src_orders", "customer_email", AggregateOp.NONE, "email")),
                 List.of(), List.of(), List.of(), 10
         );
-        QueryArtifact masked = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", emailQuery, Map.of()).artifact();
-        QueryArtifact unmasked = compiler.compile(ctx(PiiTier.UNMASKED), catalog, "pg_main", "scp_1", emailQuery, Map.of()).artifact();
+        QueryArtifact masked = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", emailQuery, TABLES).artifact();
+        var mapping = Map.of("src_orders", "public.orders");
+        assertThat(compiler.compileBound(ctx(PiiTier.UNMASKED), catalog, "pg_main", "scp_1", emailQuery,
+                mapping, Set.of("src_customers")).artifact().queryText()).contains("sha256");
+        QueryArtifact unmasked = compiler.compileBound(ctx(PiiTier.UNMASKED), catalog, "pg_main", "scp_1", emailQuery,
+                mapping, Set.of("src_orders")).artifact();
 
         assertThat(masked.queryText()).contains("encode(sha256(convert_to(t0.\"customer_email\"::text, 'UTF8')), 'hex')");
         assertThat(unmasked.queryText()).doesNotContain("sha256").contains("t0.\"customer_email\" AS \"email\"");
@@ -125,7 +132,7 @@ class PostgresQueryCompilerTest {
                         new SelectItem("src_orders", "order_total", AggregateOp.SUM, "sales")),
                 List.of(), List.of("region"), List.of(), 10
         );
-        QueryArtifact fanOutArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", fanOut, Map.of()).artifact();
+        QueryArtifact fanOutArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", fanOut, TABLES).artifact();
         assertThat(fanOutArtifact.status()).isEqualTo(QueryStatus.UNSUPPORTED);
         assertThat(fanOutArtifact.checks()).containsEntry("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
 
@@ -143,7 +150,7 @@ class PostgresQueryCompilerTest {
                 "pg_main",
                 "scp_1",
                 safeJoin,
-                Map.of("src_order_items", "ten_104_schema.custom_order_items")
+                Map.of("src_order_items", "ten_104_schema.custom_order_items", "src_orders", TABLES.get("src_orders"))
         ).artifact();
 
         assertThat(safeArtifact.status()).isEqualTo(QueryStatus.READY);
@@ -163,7 +170,7 @@ class PostgresQueryCompilerTest {
                 List.of(new SelectItem("src_orders", "order_total", AggregateOp.SUM, "total_sales")),
                 List.of(), List.of(), List.of(), 10
         );
-        QueryArtifact reverseArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", reverseFanOut, Map.of()).artifact();
+        QueryArtifact reverseArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", reverseFanOut, TABLES).artifact();
         assertThat(reverseArtifact.status()).isEqualTo(QueryStatus.UNSUPPORTED);
         assertThat(reverseArtifact.checks()).containsEntry("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
 
@@ -177,7 +184,7 @@ class PostgresQueryCompilerTest {
                 ),
                 List.of(), List.of(), List.of(), 10
         );
-        QueryArtifact ungroupedArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", ungrouped, Map.of()).artifact();
+        QueryArtifact ungroupedArtifact = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", ungrouped, TABLES).artifact();
         assertThat(ungroupedArtifact.status()).isEqualTo(QueryStatus.CLARIFICATION_REQUIRED);
 
         // 3. LEFT JOIN attaches right-table RLS to ON clause, preserving unmatched left rows
@@ -191,7 +198,7 @@ class PostgresQueryCompilerTest {
                 List.of(new SelectItem("src_orders", "order_id", AggregateOp.NONE, "order_id")),
                 List.of(), List.of(), List.of(), 10
         );
-        QueryArtifact leftArtifact = compiler.compile(ctx(PiiTier.MASKED), leftCatalog, "pg_main", "scp_1", leftJoin, Map.of()).artifact();
+        QueryArtifact leftArtifact = compiler.compile(ctx(PiiTier.MASKED), leftCatalog, "pg_main", "scp_1", leftJoin, TABLES).artifact();
         assertThat(leftArtifact.status()).isEqualTo(QueryStatus.READY);
         assertThat(leftArtifact.queryText())
                 .contains("LEFT JOIN \"analytics\".\"public\".\"customers\" t1 ON t0.\"customer_id\" = t1.\"customer_id\" AND t1.\"tenant_id\" = :sys_tenant_id")
@@ -253,7 +260,7 @@ class PostgresQueryCompilerTest {
                         List.of(), List.of("customer_id"), List.of(), 10),
                 new StructuredQueryIntent("src_orders", List.of(), List.of(total),
                         List.of(), List.of(), List.of(new OrderItem("status", SortDirection.ASC)), 10))) {
-            var result = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scope", intent, Map.of()).artifact();
+            var result = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scope", intent, TABLES).artifact();
             assertThat(result.status()).isEqualTo(QueryStatus.CLARIFICATION_REQUIRED);
             assertThat(result.checks()).containsEntry("GRAIN_SAFETY", CheckStatus.FAIL);
             assertThat(result.queryText()).isNull();
@@ -265,13 +272,27 @@ class PostgresQueryCompilerTest {
         var intent = new StructuredQueryIntent("src_orders", List.of(),
                 List.of(new SelectItem(null, "customer_email", AggregateOp.NONE, "buyer")),
                 List.of(), List.of("buyer"), List.of(new OrderItem("customer_email", SortDirection.ASC)), 10);
-        var result = compiler.compile(ctx(PiiTier.MASKED), sampleCatalog(), "pg_main", "scope", intent, Map.of()).artifact();
+        var result = compiler.compile(ctx(PiiTier.MASKED), sampleCatalog(), "pg_main", "scope", intent, TABLES).artifact();
         assertThat(result.queryText()).contains("GROUP BY encode(sha256(").contains("ORDER BY encode(sha256(");
+    }
+
+    @Test
+    void requiresMappingsForJoinsAndImplicitLookupSources() {
+        var mappings = Map.of("src_order_items", "tenant.items");
+        for (List<String> joins : List.of(List.<String>of(), List.of("rel_items_orders_many_to_one"))) {
+            var intent = new StructuredQueryIntent("src_order_items", joins,
+                    List.of(new SelectItem(null, "line_amount", AggregateOp.SUM, "total")),
+                    List.of(), List.of(), List.of(), 10);
+            var artifact = compiler.compileBound(ctx(PiiTier.MASKED), sampleCatalog(), "pg_main", "scope",
+                    intent, mappings, Set.of()).artifact();
+            assertThat(artifact.status()).isEqualTo(QueryStatus.DENIED);
+            assertThat(artifact.queryText()).isNull();
+        }
     }
 
     private QueryArtifact compile(CompiledCatalog catalog, String primary, List<String> joins, SelectItem... items) {
         var intent = new StructuredQueryIntent(primary, joins, List.of(items), List.of(), List.of(), List.of(), 10);
-        return compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", intent, Map.of()).artifact();
+        return compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", intent, TABLES).artifact();
     }
 
     private static RequestSecurityContext ctx(PiiTier tier) {

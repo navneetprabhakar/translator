@@ -17,6 +17,11 @@ public class PostgresWarehouseDialect implements WarehouseDialect {
         return "POSTGRES";
     }
 
+    public boolean validTableMapping(String name) {
+        String[] parts = name.split("\\.", -1);
+        return parts.length == 2 && validOutputAlias(parts[0]) && validOutputAlias(parts[1]);
+    }
+
     public boolean validOutputAlias(String alias) {
         // This dialect accepts ASCII only, so character and byte lengths coincide.
         return alias != null && alias.length() <= 63 && SAFE_IDENTIFIER.matcher(alias).matches();

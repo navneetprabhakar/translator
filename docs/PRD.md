@@ -4,7 +4,7 @@ Version: 2.1.1
 
 Date: 7 December 2026
 
-Status: PostgreSQL remediation baseline; documentation update only
+Status: PostgreSQL remediation in progress
 
 Owner: Navneet Prabhakar
 
@@ -12,6 +12,8 @@ Companion: [Architecture](ARCHITECTURE.md) | [Java Component Blueprint](JAVA_COM
 Primary reference: [Generalized system specification](/Users/navneetprabhakar/Downloads/GENERIC_SYSTEM_SPECIFICATION.md)
 
 Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
+
+The PostgreSQL G1 milestone covers authorized discovery, offline generation and optional inspection with fixture bindings. The [G1 evidence](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md#g1-implementation-evidence-13-december-2026) records the tested scope. End-to-end self-service provisioning and publication remain pending.
 
 ## 1 Product purpose and release boundary
 

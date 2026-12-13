@@ -1,13 +1,10 @@
 package com.translator.mcp;
 
-import com.translator.analysis.MetricsAnalyserService;
-import com.translator.execution.EvidenceStoreService;
 import com.translator.execution.EvidenceStoreService.CsvExportResult;
+import com.translator.execution.EvidenceStoreService;
 import com.translator.gateway.AgentController;
 import com.translator.gateway.SecurityConfig;
 import com.translator.gateway.SecurityContextResolver;
-import com.translator.query.QueryGenerationService;
-import com.translator.rag.HybridRagService;
 import com.translator.runtime.AgentContracts.AgentRole;
 import com.translator.runtime.AgentContracts.OrchestratorTurnResult;
 import com.translator.runtime.AgentContracts.PlanningPacket;
@@ -15,8 +12,6 @@ import com.translator.runtime.AgentContracts.ReviewAgentResponse;
 import com.translator.runtime.AgentContracts.ReviewDecision;
 import com.translator.runtime.ConversationMemoryRepository;
 import com.translator.runtime.MultiAgentOrchestratorService;
-import com.translator.state.security.PiiTier;
-import com.translator.state.security.RequestSecurityContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,24 +21,15 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.server.ResponseStatusException;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.Base64;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -58,9 +44,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * @author navneet.prabhakar
  */
-@WebMvcTest(AgentController.class)
+@WebMvcTest(controllers = AgentController.class, properties = "translator.analytics.enabled=true")
 @Import({SecurityConfig.class, SecurityContextResolver.class})
-class McpSecurityAndControllerTest {
+class McpSecurityAndControllerTest extends com.translator.gateway.GatewayFixture {
 
     @Autowired
     private MockMvc mockMvc;
@@ -75,7 +61,7 @@ class McpSecurityAndControllerTest {
     private EvidenceStoreService evidenceStore;
 
     @Test
-    void mcpToolsExcludeTenantAndWorkspaceIdsFromSchemasAndVerifyHmacHeaders() {
+    void mcpToolsExcludeTenantAndWorkspaceIdsFromSchemasAndRequireAuthenticatedJwt() {
         for (Method m : GovernedMcpTools.class.getDeclaredMethods()) {
             if (m.isAnnotationPresent(McpTool.class)) {
                 for (Parameter p : m.getParameters()) {
@@ -84,24 +70,8 @@ class McpSecurityAndControllerTest {
             }
         }
 
-        ObjectMapper mapper = JsonMapper.builder().build();
-        McpSecurityContextExtractor extractor = new McpSecurityContextExtractor(
-                new SecurityContextResolver(), mapper, "test-secret"
-        );
-        McpSecurityContextExtractor.SignedContextPayload payload = new McpSecurityContextExtractor.SignedContextPayload(
-                "ws_1", "ten_1", "usr_1", Set.of("ANALYST"), Map.of(), false,
-                PiiTier.MASKED, "req_mcp_1", 1L, Instant.now().plusSeconds(120)
-        );
-        String payloadB64 = Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(mapper.writeValueAsString(payload).getBytes(StandardCharsets.UTF_8));
-        String validSig = extractor.signPayloadBase64(payloadB64);
-
-        RequestSecurityContext verified = extractor.verifySignedHeader(payloadB64, validSig);
-        assertThat(verified.workspaceId()).isEqualTo("ws_1");
-        assertThat(verified.tenantId()).isEqualTo("ten_1");
-
-        assertThatThrownBy(() -> extractor.verifySignedHeader(payloadB64, "bad-sig"))
-                .isInstanceOf(ResponseStatusException.class);
+        var extractor = new McpSecurityContextExtractor(new SecurityContextResolver(directory, "issuer", "translator"));
+        assertThatThrownBy(extractor::requireCurrentContext).isInstanceOf(ResponseStatusException.class);
     }
 
     @Test
@@ -120,7 +90,7 @@ class McpSecurityAndControllerTest {
                         .content("""
                                 {"connectionId":"pg_main","question":"Count orders"}
                                 """)
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")
@@ -130,7 +100,7 @@ class McpSecurityAndControllerTest {
                 .andExpect(jsonPath("$.routedRole").value("PLANNING"));
 
         mockMvc.perform(get("/api/v1/workspaces/ws_other/conversations/conv_1/messages")
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")
@@ -141,7 +111,7 @@ class McpSecurityAndControllerTest {
                 .thenReturn(new CsvExportResult("evd_1", 1, false, "COMPLETE", "col\r\n1\r\n"));
 
         mockMvc.perform(get("/api/v1/workspaces/ws_1/evidence/evd_1/export")
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")

@@ -1,14 +1,18 @@
 package com.translator.rag;
 
+import com.translator.state.repository.FeatureFlagService;
+import com.translator.state.security.AccessLedger;
 import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Scoped hybrid retrieval service using Reciprocal Rank Fusion (RRF, k = 60).
@@ -30,26 +34,50 @@ public class HybridRagService {
     }
 
     public List<RetrievedHit> searchScoped(RequestSecurityContext context, String query, int limit) {
+        return searchScoped(context, query, limit, null);
+    }
+
+    public List<RetrievedHit> searchScoped(RequestSecurityContext context, String query, int limit, Set<String> sources) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
         int effectiveLimit = Math.max(1, Math.min(limit, 50));
 
+        return new AccessLedger(jdbcClient, tx).decide(context, "SEARCH", "knowledge", () -> {
+            var flags = new FeatureFlagService(jdbcClient, tx);
+            if (!flags.isFeatureEnabled(context, "rag.search")) throw new AccessDeniedException("Search disabled");
+            boolean catalog = flags.isFeatureEnabled(context, "query.generation")
+                    && flags.isFeatureEnabled(context, "connector.postgres");
+            return retrieve(context, query, effectiveLimit, catalog ? sources : Set.of());
+        });
+    }
+
+    private List<RetrievedHit> retrieve(RequestSecurityContext context, String query, int effectiveLimit, Set<String> sources) {
         return tx.inTenantScope(context, true, () -> {
+            var allowed = jdbcClient.sql("""
+                    SELECT DISTINCT b.source_id FROM current_source_bindings b
+                    JOIN connection_grants g USING(workspace_id,tenant_id,connection_id)
+                    JOIN tenant_memberships tm USING(workspace_id,tenant_id,principal_id)
+                    WHERE b.workspace_id=? AND b.tenant_id=? AND g.principal_id=? AND b.policy_revision=?
+                      AND tm.status='ACTIVE' AND g.operation='GENERATE'
+                      AND g.object_scope @> jsonb_build_array(b.source_id)
+                    """).param(context.workspaceId()).param(context.tenantId()).param(context.principalId())
+                    .param(context.policyRevision()).query(String.class).list().stream()
+                    .filter(id -> sources == null || sources.contains(id)).toArray(String[]::new);
             List<RetrievedHit> exactCatalog = jdbcClient.sql("""
                     SELECT csi.item_id, csi.title, csi.content_text, 1.0::double precision AS score
                     FROM workspace_catalog_head h
                     JOIN catalog_search_index csi
                       ON h.workspace_id = csi.workspace_id
                      AND h.active_revision = csi.catalog_revision
-                    WHERE h.workspace_id = ?
+                    WHERE h.workspace_id = ? AND csi.item_id = ANY (?)
                       AND (
                           lower(csi.item_id) = lower(?)
                           OR EXISTS (SELECT 1 FROM unnest(csi.aliases) a WHERE lower(a) = lower(?))
                       )
                     LIMIT ?
                     """)
-                    .param(context.workspaceId())
+                    .param(context.workspaceId()).param(allowed)
                     .param(query.trim())
                     .param(query.trim())
                     .param(effectiveLimit)
@@ -69,13 +97,13 @@ public class HybridRagService {
                     JOIN catalog_search_index csi
                       ON h.workspace_id = csi.workspace_id
                      AND h.active_revision = csi.catalog_revision
-                    WHERE h.workspace_id = ?
+                    WHERE h.workspace_id = ? AND csi.item_id = ANY (?)
                       AND csi.search_tsv @@ plainto_tsquery('english', ?)
                     ORDER BY score DESC
                     LIMIT ?
                     """)
                     .param(query)
-                    .param(context.workspaceId())
+                    .param(context.workspaceId()).param(allowed)
                     .param(query)
                     .param(effectiveLimit)
                     .query((rs, rowNum) -> new RetrievedHit(
@@ -92,6 +120,8 @@ public class HybridRagService {
                            d.title, c.chunk_text,
                            ts_rank_cd(c.search_tsv, plainto_tsquery('english', ?)) AS score
                     FROM workspace_documents d
+                    JOIN workspace_document_grants g ON g.workspace_id=d.workspace_id
+                      AND g.document_id=d.document_id AND g.principal_id=?
                     JOIN workspace_rag_chunks c
                       ON d.workspace_id = c.workspace_id
                      AND d.document_id = c.document_id
@@ -101,7 +131,7 @@ public class HybridRagService {
                     ORDER BY score DESC
                     LIMIT ?
                     """)
-                    .param(query)
+                    .param(query).param(context.principalId())
                     .param(context.workspaceId())
                     .param(query)
                     .param(effectiveLimit)
@@ -119,6 +149,8 @@ public class HybridRagService {
                            d.title, c.chunk_text,
                            ts_rank_cd(c.search_tsv, plainto_tsquery('english', ?)) AS score
                     FROM tenant_documents d
+                    JOIN tenant_document_grants g ON g.workspace_id=d.workspace_id
+                      AND g.document_id=d.document_id AND g.principal_id=? AND g.tenant_id=d.tenant_id
                     JOIN tenant_rag_chunks c
                       ON d.workspace_id = c.workspace_id
                      AND d.tenant_id = c.tenant_id
@@ -130,7 +162,7 @@ public class HybridRagService {
                     ORDER BY score DESC
                     LIMIT ?
                     """)
-                    .param(query)
+                    .param(query).param(context.principalId())
                     .param(context.workspaceId())
                     .param(context.tenantId())
                     .param(query)

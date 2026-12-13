@@ -34,7 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @WebMvcTest({CatalogController.class, QueryController.class})
 @Import({SecurityConfig.class, SecurityContextResolver.class})
-class QueryControllerSecurityTest {
+class QueryControllerSecurityTest extends com.translator.gateway.GatewayFixture {
 
     @Autowired
     private MockMvc mockMvc;
@@ -60,7 +60,7 @@ class QueryControllerSecurityTest {
     @Test
     void requiresStewardOrAdminForCatalogPublishAndFailsClosedCrossWorkspace() throws Exception {
         mockMvc.perform(post("/api/v1/workspaces/ws_other/catalog/publish")
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_commerce")
                                 .claim("tenant_id", "ten_1")
@@ -69,7 +69,7 @@ class QueryControllerSecurityTest {
                 .andExpect(status().isNotFound());
 
         mockMvc.perform(post("/api/v1/workspaces/ws_commerce/catalog/publish")
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_commerce")
                                 .claim("tenant_id", "ten_1")
@@ -81,7 +81,7 @@ class QueryControllerSecurityTest {
                 .thenReturn(new CompilationResult(true, null, List.of()));
 
         mockMvc.perform(post("/api/v1/workspaces/ws_commerce/catalog/publish")
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_commerce")
                                 .claim("tenant_id", "ten_1")
@@ -113,7 +113,7 @@ class QueryControllerSecurityTest {
                                   }
                                 }
                                 """)
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_commerce")
                                 .claim("tenant_id", "ten_1")

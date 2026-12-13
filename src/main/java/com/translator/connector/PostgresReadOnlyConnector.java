@@ -1,7 +1,6 @@
 package com.translator.connector;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -16,7 +15,6 @@ import java.util.regex.Pattern;
  *
  * @author navneet.prabhakar
  */
-@Component
 public class PostgresReadOnlyConnector implements WarehouseConnector {
 
     private static final Pattern FORBIDDEN_SQL_PATTERN = Pattern.compile(
@@ -39,6 +37,10 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
 
     @Override
     public List<DiscoveredTable> introspectSchema(String schemaPattern) {
+        return introspectAllowed(schemaPattern, List.of());
+    }
+
+    List<DiscoveredTable> introspectAllowed(String schemaPattern, List<String> names) {
         String effectivePattern = (schemaPattern == null || schemaPattern.isBlank()) ? "public" : schemaPattern;
         List<ColumnRow> rows = jdbcClient.sql("""
                 SELECT
@@ -64,10 +66,11 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
                   ON t.table_schema = c.table_schema
                  AND t.table_name = c.table_name
                 WHERE t.table_schema LIKE ?
+                  AND (? OR t.table_schema || '.' || t.table_name = ANY (?))
                   AND t.table_schema NOT IN ('pg_catalog', 'information_schema')
                 ORDER BY t.table_schema, t.table_name, c.ordinal_position
                 """)
-                .param(effectivePattern)
+                .param(effectivePattern).param(names.isEmpty()).param(names.toArray(String[]::new))
                 .query((rs, rowNum) -> new ColumnRow(
                         rs.getString("table_schema"),
                         rs.getString("table_name"),
@@ -109,7 +112,7 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
             String planJson = spec.query(String.class).single();
             return new ExplainResult(true, planJson, null);
         } catch (Exception ex) {
-            return new ExplainResult(false, null, ex.getMessage());
+            return new ExplainResult(false, null, "Destination rejected plan inspection");
         }
     }
 

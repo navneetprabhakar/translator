@@ -1,12 +1,12 @@
 package com.translator.mcp;
 
-import com.translator.analysis.MetricsAnalyserService;
 import com.translator.analysis.MetricsAnalyserService.DecompositionResult;
+import com.translator.analysis.MetricsAnalyserService;
 import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.StructuredQueryIntent;
 import com.translator.query.QueryGenerationService;
-import com.translator.rag.HybridRagService;
 import com.translator.rag.HybridRagService.RetrievedHit;
+import com.translator.rag.HybridRagService;
 import com.translator.state.security.RequestSecurityContext;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
@@ -27,6 +27,7 @@ import java.util.Map;
  * @author navneet.prabhakar
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "spring.ai.mcp.server.enabled", havingValue = "true")
 public class GovernedMcpTools {
 
     private final McpSecurityContextExtractor contextExtractor;

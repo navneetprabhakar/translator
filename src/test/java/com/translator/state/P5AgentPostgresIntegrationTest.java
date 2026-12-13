@@ -1,9 +1,12 @@
 package com.translator.state;
 
+import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.DuckDbReadOnlyConnector;
-import com.translator.execution.EvidenceStoreService;
+import com.translator.connector.PostgresWarehouseDialect;
+import com.translator.execution.ArtifactAccess;
 import com.translator.execution.EvidenceStoreService.CsvExportResult;
 import com.translator.execution.EvidenceStoreService.EvidencePageResult;
+import com.translator.execution.EvidenceStoreService;
 import com.translator.execution.GovernedExecutionService;
 import com.translator.onboarding.CatalogAuthoringRepository;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
@@ -31,7 +34,9 @@ import com.translator.runtime.AgentContracts.ProviderConfigRecord;
 import com.translator.runtime.AgentContracts.ProviderType;
 import com.translator.runtime.ConversationMemoryRepository;
 import com.translator.runtime.ToolAllowlistPolicy;
+import com.translator.state.repository.ConnectionProfileRepository;
 import com.translator.state.repository.FeatureFlagService;
+import com.translator.state.security.AccessLedger;
 import com.translator.state.security.PiiTier;
 import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
@@ -53,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.translator.connector.WarehouseFixture.observe;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -147,7 +153,7 @@ class P5AgentPostgresIntegrationTest {
         scopedTx.inWorkspaceScope("ws_p5", false, () -> {
             appClient.sql("""
                     INSERT INTO connection_profiles (workspace_id, connection_id, engine, dialect, endpoint_uri, sharing_policy, status)
-                    VALUES ('ws_p5', 'duck_1', 'DUCKDB', 'DUCKDB', 'jdbc:duckdb:', 'DEDICATED_CREDENTIALS', 'ACTIVE')
+                    VALUES ('ws_p5', 'offline_pg', 'POSTGRES', 'POSTGRES', 'jdbc:postgresql://localhost:1/offline', 'DEDICATED_CREDENTIALS', 'ACTIVE')
                     """).update();
             return null;
         });
@@ -169,34 +175,65 @@ class P5AgentPostgresIntegrationTest {
         RequestSecurityContext ten1 = ctx("ten_1");
         RequestSecurityContext ten2 = ctx("ten_2");
 
+        // Generate offline for PostgreSQL. DuckDB executes the portable fixture query only.
+        scopedTx.inTenantScope(ten1, false, () -> {
+            appClient.sql("""
+                    INSERT INTO tenant_memberships (workspace_id, tenant_id, principal_id, role, pii_tier, status)
+                    VALUES ('ws_p5','ten_1','usr_p5','ANALYST','MASKED','ACTIVE');
+                    INSERT INTO connection_grants (workspace_id, tenant_id, principal_id, connection_id, operation, object_scope)
+                    VALUES ('ws_p5','ten_1','usr_p5','offline_pg','GENERATE','["src_orders"]');
+                    INSERT INTO customer_connection_bindings
+                        (workspace_id, tenant_id, connection_id, schema_fingerprint, table_mappings, status)
+                    VALUES ('ws_p5','ten_1','offline_pg','fixture','{"src_orders":"main.orders"}','ACTIVE');
+                    """).update();
+            return null;
+        });
+        observe(appClient, scopedTx, "ws_p5", "offline_pg", "fixture", "main.orders");
         QueryGenerationService qgs = new QueryGenerationService(
                 catalogRepo,
-                new PostgresQueryCompiler(new com.translator.connector.PostgresWarehouseDialect()),
+                new PostgresQueryCompiler(new PostgresWarehouseDialect()),
                 new FeatureFlagService(appClient, scopedTx),
-                DuckDbReadOnlyConnector.inMemory(),
+                new DestinationConnectionRegistry(new ConnectionProfileRepository(appClient, scopedTx),
+                        appClient, scopedTx, new PostgresWarehouseDialect(), Set.of("localhost","127.0.0.1")),
                 appClient,
                 scopedTx,
                 MAPPER
         );
-        QueryArtifact artifact = qgs.generate(ten1, "duck_1", new StructuredQueryIntent(
+        QueryArtifact artifact = qgs.generate(ten1, "offline_pg", new StructuredQueryIntent(
                 "src_orders", List.of(),
                 List.of(new SelectItem("src_orders", "amount", AggregateOp.SUM, "total_amount")),
                 List.of(), List.of(), List.of(), 10
         ), false);
 
-        EvidenceStoreService evidenceStore = new EvidenceStoreService(appClient, scopedTx, MAPPER, 500, 50, 10000, 24);
+        var access = new ArtifactAccess(appClient, scopedTx, new FeatureFlagService(appClient, scopedTx),
+                new AccessLedger(appClient, scopedTx));
+        EvidenceStoreService evidenceStore = new EvidenceStoreService(access, appClient, scopedTx, MAPPER, 500, 50, 10000, 24);
         GovernedExecutionService execService = new GovernedExecutionService(
-                new FeatureFlagService(appClient, scopedTx), evidenceStore, appClient, scopedTx, MAPPER
+                access, evidenceStore, appClient, scopedTx, MAPPER
         );
 
         try (DuckDbReadOnlyConnector duckDb = DuckDbReadOnlyConnector.inMemory()) {
             duckDb.executeFixtureDdl("CREATE TABLE main.orders (tenant_id VARCHAR, amount DECIMAL(12,2)); INSERT INTO main.orders VALUES ('ten_1', 42.50), ('ten_2', 999.00);");
-            String fetchRef = execService.createFetchContract(ten1, artifact, "scp_1", "duck_1", 24);
+            String fetchRef = execService.createFetchContract(ten1, artifact, "scp_1", "offline_pg", 24);
+            assertThatThrownBy(() -> execService.executeDuckDb(ten1, duckDb, fetchRef, artifact, 100))
+                    .isInstanceOf(SecurityException.class);
+            scopedTx.inTenantScope(ten1, false, () -> appClient.sql("""
+                    INSERT INTO connection_grants (workspace_id,tenant_id,principal_id,connection_id,operation,object_scope)
+                    VALUES ('ws_p5','ten_1','usr_p5','offline_pg','EXECUTE','["src_orders"]')
+                    """).update());
             EvidencePreview preview = execService.executeDuckDb(ten1, duckDb, fetchRef, artifact, 100);
             assertThat(preview.fetchedRows()).isEqualTo(1);
 
             EvidencePageResult page = evidenceStore.readPage(ten1, preview.evidenceId(), 1);
             assertThat(page.rows()).hasSize(1);
+            scopedTx.inWorkspaceScope("ws_p5", false, () -> appClient.sql("""
+                    INSERT INTO workspace_features(workspace_id,feature_key,enabled) VALUES ('ws_p5','evidence.export',true)
+                    """).update());
+            assertThatThrownBy(() -> evidenceStore.exportCsv(ten1, preview.evidenceId())).isInstanceOf(SecurityException.class);
+            scopedTx.inTenantScope(ten1, false, () -> appClient.sql("""
+                    INSERT INTO connection_grants (workspace_id,tenant_id,principal_id,connection_id,operation,object_scope)
+                    VALUES ('ws_p5','ten_1','usr_p5','offline_pg','EXPORT','["src_orders"]')
+                    """).update());
             CsvExportResult csv = evidenceStore.exportCsv(ten1, preview.evidenceId());
             assertThat(csv.csvContent()).contains("42.50").doesNotContain("999.00");
 

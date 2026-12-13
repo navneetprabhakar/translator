@@ -30,7 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @WebMvcTest(AgentAdminController.class)
 @Import({SecurityConfig.class, SecurityContextResolver.class})
-class AgentAdminControllerTest {
+class AgentAdminControllerTest extends com.translator.gateway.GatewayFixture {
 
     @Autowired
     private MockMvc mockMvc;
@@ -41,7 +41,7 @@ class AgentAdminControllerTest {
     @Test
     void enforcesWorkspaceAdminAndNotFoundOnMismatch() throws Exception {
         mockMvc.perform(get("/api/v1/workspaces/ws_other/admin/providers")
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_admin")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")
@@ -50,7 +50,7 @@ class AgentAdminControllerTest {
                 .andExpect(status().isNotFound());
 
         mockMvc.perform(get("/api/v1/workspaces/ws_1/admin/providers")
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_analyst")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")
@@ -72,7 +72,7 @@ class AgentAdminControllerTest {
                         .content("""
                                 {"providerId":"p_openai","provider":"OPENAI","endpointUrl":"https://api.openai.com","enabled":true}
                                 """)
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_admin")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")
@@ -88,7 +88,7 @@ class AgentAdminControllerTest {
                         .content("""
                                 {"routeId":"r_main","taskKind":"PLANNING","providerId":"p_openai","modelId":"gpt-4o","active":true}
                                 """)
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_admin")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")
@@ -102,7 +102,7 @@ class AgentAdminControllerTest {
                         .content("""
                                 {"role":"PLANNING","routeId":"r_main","routeVersion":1,"systemPrompt":"Custom prompt","allowedTools":["search_catalog_rag"],"returnDirectTools":[],"active":true}
                                 """)
-                        .with(jwt().jwt(j -> j
+                        .with(jwt().jwt(j -> token(j)
                                 .subject("usr_admin")
                                 .claim("workspace_id", "ws_1")
                                 .claim("tenant_id", "ten_1")

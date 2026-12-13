@@ -1,9 +1,9 @@
 package com.translator.query;
 
-import com.translator.rag.HybridRagService;
-import com.translator.rag.HybridRagService.RetrievedHit;
 import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.StructuredQueryIntent;
+import com.translator.rag.HybridRagService.RetrievedHit;
+import com.translator.rag.HybridRagService;
 import com.translator.state.security.RequestSecurityContext;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
@@ -47,7 +47,8 @@ public class NaturalLanguageQueryService {
         if (chatClient == null) {
             throw new IllegalStateException("No ChatModel configured for natural language intent extraction");
         }
-        List<RetrievedHit> hits = ragService.searchScoped(context, question, 8);
+        var permitted = queryGenerationService.requireAccess(context, connectionId, inspectEngine);
+        List<RetrievedHit> hits = ragService.searchScoped(context, question, 8, permitted);
         String groundedContext = hits.stream()
                 .map(h -> "[" + h.scopeKind() + ":" + h.itemId() + "] " + h.title() + " -> " + h.snippet())
                 .collect(Collectors.joining("\n"));

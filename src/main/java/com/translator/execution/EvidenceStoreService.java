@@ -29,6 +29,7 @@ import java.util.UUID;
 @Service
 public class EvidenceStoreService {
 
+    private final ArtifactAccess access;
     private final JdbcClient jdbcClient;
     private final ScopedTransactionExecutor tx;
     private final ObjectMapper objectMapper;
@@ -38,6 +39,7 @@ public class EvidenceStoreService {
     private final int defaultTtlHours;
 
     public EvidenceStoreService(
+            ArtifactAccess access,
             JdbcClient jdbcClient,
             ScopedTransactionExecutor tx,
             ObjectMapper objectMapper,
@@ -46,6 +48,7 @@ public class EvidenceStoreService {
             @Value("${translator.evidence.max-export-rows:10000}") int maxExportRows,
             @Value("${translator.evidence.default-ttl-hours:24}") int defaultTtlHours
     ) {
+        this.access = access;
         this.jdbcClient = jdbcClient;
         this.tx = tx;
         this.objectMapper = objectMapper;
@@ -142,6 +145,7 @@ public class EvidenceStoreService {
      * Host-only paginated read from materialized evidence_pages (never exposed to LLM tools).
      */
     public EvidencePageResult readPage(RequestSecurityContext ctx, String evidenceId, int pageNo) {
+        access.require(ctx, null, evidenceId, false);
         if (pageNo < 1) {
             throw new IllegalArgumentException("pageNo must be >= 1");
         }
@@ -197,6 +201,7 @@ public class EvidenceStoreService {
      * Host-only RFC-4180 CSV export capped at maxExportRows (10,000) with formula-injection protection.
      */
     public CsvExportResult exportCsv(RequestSecurityContext ctx, String evidenceId) {
+        access.require(ctx, null, evidenceId, true);
         EvidencePageResult firstPage = readPage(ctx, evidenceId, 1);
         List<Map<String, Object>> collected = new ArrayList<>(firstPage.rows());
         int page = 2;

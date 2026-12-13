@@ -1,7 +1,7 @@
 package com.translator.onboarding;
 
+import com.translator.ContentHash;
 import com.translator.connector.DestinationConnectionRegistry;
-import com.translator.connector.WarehouseConnector;
 import com.translator.connector.WarehouseConnector.DiscoveredColumn;
 import com.translator.connector.WarehouseConnector.DiscoveredTable;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
@@ -10,8 +10,8 @@ import com.translator.onboarding.CatalogSpecModels.DocKind;
 import com.translator.onboarding.CatalogSpecModels.DocStatus;
 import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
+import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -34,13 +34,11 @@ import java.util.stream.Collectors;
 public class CatalogSyncService {
 
     private final DestinationConnectionRegistry destinationRegistry;
-    private final WarehouseConnector directConnector;
     private final CatalogAuthoringRepository authoringRepo;
     private final JdbcClient jdbcClient;
     private final ScopedTransactionExecutor tx;
     private final ObjectMapper objectMapper;
 
-    @Autowired
     public CatalogSyncService(
             DestinationConnectionRegistry destinationRegistry,
             CatalogAuthoringRepository authoringRepo,
@@ -49,46 +47,30 @@ public class CatalogSyncService {
             ObjectMapper objectMapper
     ) {
         this.destinationRegistry = destinationRegistry;
-        this.directConnector = null;
         this.authoringRepo = authoringRepo;
         this.jdbcClient = jdbcClient;
         this.tx = tx;
         this.objectMapper = objectMapper;
     }
 
-    public CatalogSyncService(
-            WarehouseConnector directConnector,
-            CatalogAuthoringRepository authoringRepo,
-            JdbcClient jdbcClient,
-            ScopedTransactionExecutor tx,
-            ObjectMapper objectMapper
-    ) {
-        this.destinationRegistry = null;
-        this.directConnector = directConnector;
-        this.authoringRepo = authoringRepo;
-        this.jdbcClient = jdbcClient;
-        this.tx = tx;
-        this.objectMapper = objectMapper;
-    }
-
-    public SyncSummary syncSchema(String workspaceId, String connectionId, String schemaPattern, String actorId) {
-        WarehouseConnector connector = destinationRegistry != null
-                ? destinationRegistry.resolveForDiscovery(workspaceId, connectionId)
-                : directConnector;
-        List<DiscoveredTable> tables = connector.introspectSchema(schemaPattern);
+    public SyncSummary syncSchema(RequestSecurityContext ctx, String connectionId, String schemaPattern) {
+        String workspaceId = ctx.workspaceId();
+        String actorId = ctx.principalId();
+        var discovery = destinationRegistry.discover(ctx, connectionId, schemaPattern);
+        List<DiscoveredTable> tables = discovery.tables();
         String syncId = "sync_" + UUID.randomUUID();
-        String fingerprint = Integer.toHexString(tables.hashCode());
+        String fingerprint = ContentHash.sha256Hex(objectMapper.writeValueAsString(tables));
 
         tx.inWorkspaceScope(workspaceId, false, () -> {
             jdbcClient.sql("""
                     INSERT INTO schema_sync_runs (
-                        workspace_id, sync_id, connection_id, source_fingerprint, coverage, status
-                    ) VALUES (?, ?, ?, ?, 'FULL', 'SUCCEEDED')
+                        workspace_id, sync_id, connection_id, source_fingerprint, endpoint_hash, requested_objects, coverage, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'PARTIAL', 'RUNNING')
                     """)
                     .param(workspaceId)
                     .param(syncId)
                     .param(connectionId)
-                    .param(fingerprint)
+                    .param(fingerprint).param(discovery.endpointHash()).param(discovery.requested().toArray(String[]::new))
                     .update();
             return null;
         });
@@ -137,6 +119,9 @@ public class CatalogSyncService {
             syncedIds.add(sourceId);
         }
 
+        tx.inWorkspaceScope(workspaceId, false, () -> jdbcClient.sql("""
+                UPDATE schema_sync_runs SET status='SUCCEEDED' WHERE workspace_id=? AND sync_id=?
+                """).param(workspaceId).param(syncId).update());
         return new SyncSummary(syncId, syncedIds.size(), driftedCount, List.copyOf(syncedIds));
     }
 

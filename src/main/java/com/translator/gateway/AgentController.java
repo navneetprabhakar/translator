@@ -1,13 +1,12 @@
 package com.translator.gateway;
 
-import com.translator.execution.EvidenceStoreService;
 import com.translator.execution.EvidenceStoreService.CsvExportResult;
 import com.translator.execution.EvidenceStoreService.EvidencePageResult;
+import com.translator.execution.EvidenceStoreService;
 import com.translator.runtime.AgentContracts.ConversationMessageRecord;
 import com.translator.runtime.AgentContracts.OrchestratorTurnResult;
 import com.translator.runtime.ConversationMemoryRepository;
 import com.translator.runtime.MultiAgentOrchestratorService;
-import com.translator.runtime.MultiAgentOrchestratorService.TurnProgressEvent;
 import com.translator.state.security.RequestSecurityContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -38,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
  */
 @RestController
 @RequestMapping("/api/v1/workspaces/{workspaceId}")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "translator.analytics.enabled", havingValue = "true")
 public class AgentController {
 
     private final SecurityContextResolver contextResolver;
