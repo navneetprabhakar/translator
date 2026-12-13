@@ -2,6 +2,7 @@ package com.translator.onboarding;
 
 import com.translator.ContentHash;
 import com.translator.onboarding.CatalogSpecModels.AcceptedRelationship;
+import com.translator.onboarding.CatalogSpecModels.JoinKey;
 import com.translator.onboarding.CatalogSpecModels.Cardinality;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
@@ -184,10 +185,13 @@ public class CatalogAuthoringRepository {
             String origin,
             String decision
     ) {
-        String keysJson = objectMapper.writeValueAsString(Map.of(
-                "leftColumn", leftColumn,
-                "rightColumn", rightColumn
-        ));
+        proposeRelationship(workspaceId, new AcceptedRelationship(proposalId, leftSourceId, rightSourceId,
+                joinType, leftColumn, rightColumn, cardinality), origin, decision);
+    }
+
+    public void proposeRelationship(String workspaceId, AcceptedRelationship rel, String origin, String decision) {
+        String keysJson = objectMapper.writeValueAsString(Map.of("leftColumn", rel.leftColumn(),
+                "rightColumn", rel.rightColumn(), "additionalKeys", rel.additionalKeys()));
         tx.inWorkspaceScope(workspaceId, false, () -> {
             jdbcClient.sql("""
                     INSERT INTO relationship_proposals (
@@ -195,16 +199,18 @@ public class CatalogAuthoringRepository {
                         join_type, join_keys, cardinality, origin, decision
                     ) VALUES (?, ?, 1, ?, ?, ?, CAST(? AS JSONB), ?, ?, ?)
                     ON CONFLICT (workspace_id, proposal_id, revision) DO UPDATE SET
-                        cardinality = EXCLUDED.cardinality,
+                        left_source_id = EXCLUDED.left_source_id, right_source_id = EXCLUDED.right_source_id,
+                        join_type = EXCLUDED.join_type, join_keys = EXCLUDED.join_keys,
+                        origin = EXCLUDED.origin, cardinality = EXCLUDED.cardinality,
                         decision = EXCLUDED.decision
                     """)
                     .param(workspaceId)
-                    .param(proposalId)
-                    .param(leftSourceId)
-                    .param(rightSourceId)
-                    .param(joinType)
+                    .param(rel.proposalId())
+                    .param(rel.leftSourceId())
+                    .param(rel.rightSourceId())
+                    .param(rel.joinType())
                     .param(keysJson)
-                    .param(cardinality.name())
+                    .param(rel.cardinality().name())
                     .param(origin)
                     .param(decision)
                     .update();
@@ -400,6 +406,7 @@ public class CatalogAuthoringRepository {
                 SELECT proposal_id, left_source_id, right_source_id, join_type,
                        join_keys->>'leftColumn' AS left_col,
                        join_keys->>'rightColumn' AS right_col,
+                       coalesce(join_keys->'additionalKeys','[]'::jsonb)::text AS extra_keys,
                        cardinality
                 FROM relationship_proposals
                 WHERE workspace_id = ? AND decision = 'ACCEPTED'
@@ -412,7 +419,8 @@ public class CatalogAuthoringRepository {
                         rs.getString("join_type"),
                         rs.getString("left_col"),
                         rs.getString("right_col"),
-                        Cardinality.valueOf(rs.getString("cardinality"))
+                        Cardinality.valueOf(rs.getString("cardinality")),
+                        List.of(objectMapper.readValue(rs.getString("extra_keys"), JoinKey[].class))
                 ))
                 .list();
 

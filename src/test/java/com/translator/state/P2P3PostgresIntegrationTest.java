@@ -8,6 +8,7 @@ import com.translator.onboarding.CatalogAuthoringRepository;
 import com.translator.onboarding.CatalogSpecModels.AcceptedRelationship;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
 import com.translator.onboarding.CatalogSpecModels.Cardinality;
+import com.translator.onboarding.CatalogSpecModels.ClaimBinding;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
 import com.translator.onboarding.CatalogSpecModels.DocKind;
@@ -338,7 +339,8 @@ class P2P3PostgresIntegrationTest {
         DataSourceSpec synced = authoringRepo.findLatestDataSource("ws_1", "src_public_sample_orders").orElseThrow();
         DataSourceSpec withRls = new DataSourceSpec(
                 synced.id(), synced.fqn(), synced.objectKind(), synced.fields(),
-                new RlsPolicySpec(RlsMode.DIRECT_COLUMN, "tenant_id", null, null, null),
+                new RlsPolicySpec(RlsMode.DIRECT_COLUMN, "tenant_id", null, null, null, null, false,
+                        List.of(new ClaimBinding("statuses", "status", "STRING"))),
                 null, synced.partitionFields(), synced.eventTimeField()
         );
         authoringRepo.saveDocumentVersion("ws_1", DocKind.WORKSPACE_POLICY, "policy_default", DocStatus.APPROVED,
@@ -409,6 +411,36 @@ class P2P3PostgresIntegrationTest {
         QueryArtifact artifact = qgs.generate(ten1, "pg_local", intent, true);
         assertThat(artifact.status()).isEqualTo(QueryStatus.READY);
         assertThat(artifact.checks()).containsEntry("ENGINE_INSPECTION", CheckStatus.PASS);
+        assertThat(artifact.reservedSecurityParameters()).contains("sys_claim_1", "sys_claim_2");
+        assertThat(MAPPER.writeValueAsString(artifact)).contains("\"schemaVersion\":2").doesNotContain("paid", "sent");
+        var unsupported = qgs.generate(ten1, "pg_local", new StructuredQueryIntent(intent.primarySourceId(), null,
+                List.of(new SelectItem(null, "status", AggregateOp.SUM, null)), null, null, null, null), true);
+        assertThat(unsupported.status()).isEqualTo(QueryStatus.UNSUPPORTED);
+        assertThat(unsupported.checks()).containsEntry("ENGINE_INSPECTION", CheckStatus.NOT_PERFORMED);
+        scopedTx.inTenantScope(ten1, false, () -> appClient.sql("""
+                INSERT INTO tenant_features(workspace_id,tenant_id,feature_key,enabled)
+                VALUES ('ws_1','ten_1','query.engine_inspection',false)
+                """).update());
+        var unavailable = qgs.generate(ten1, "pg_local", intent, true);
+        assertThat(unavailable.status()).isEqualTo(QueryStatus.INSPECTION_UNAVAILABLE);
+        assertThat(unavailable.queryText()).isNull();
+        assertThat(unavailable.citations()).isEmpty();
+        scopedTx.inTenantScope(ten1, false, () -> appClient.sql(
+                "DELETE FROM tenant_features WHERE feature_key='query.engine_inspection'").update());
+        for (var response : List.of(artifact, unsupported, unavailable)) {
+            var stored = scopedTx.inTenantScope(ten1, true, () -> appClient.sql("""
+                    SELECT status, reason, query_text, schema_version, operator_version, context_hash,
+                           contract_json->'intent'->>'primarySourceId' AS source
+                    FROM query_artifacts JOIN query_contracts USING(workspace_id, tenant_id, contract_id)
+                    JOIN request_scopes USING(workspace_id, tenant_id, scope_id)
+                    WHERE artifact_id=?
+                    """).param(response.artifactId()).query().singleRow());
+            assertThat(stored).containsEntry("status", response.status().name()).containsEntry("reason", response.reason())
+                    .containsEntry("query_text", response.queryText()).containsEntry("schema_version", 2)
+                    .containsEntry("operator_version", "postgres-v2");
+            assertThat(stored.get("context_hash").toString()).matches("[a-f0-9]{64}");
+            if (response == artifact) assertThat(stored).containsEntry("source", intent.primarySourceId());
+        }
         scopedTx.inTenantScope(ten1, false, () ->
                 appClient.sql("DELETE FROM connection_grants WHERE connection_id='pg_local' AND operation='DISCOVER'").update());
         assertThatThrownBy(() -> registry.discover(ten1, "pg_local", "public")).isInstanceOf(AccessDeniedException.class);
@@ -422,6 +454,14 @@ class P2P3PostgresIntegrationTest {
         bind(ten1, 2, "ACTIVE", "tenant_schema.orders");
         assertThat(qgs.generate(ten1, "pg_local", intent, false).queryText())
                 .contains("\"tenant_schema\".\"orders\"");
+        var invalid = qgs.generate(ten1, "pg_local", intent, true);
+        assertThat(invalid.status()).isEqualTo(QueryStatus.VALIDATION_FAILED);
+        assertThat(invalid.reason()).isEqualTo("INVALID_PLAN");
+        assertThat(invalid.queryText()).isNull();
+        assertThat(invalid.checks()).containsEntry("ENGINE_INSPECTION", CheckStatus.FAIL);
+        assertThat(scopedTx.inTenantScope(ten1, true, () -> appClient.sql("""
+                SELECT status FROM query_artifacts WHERE artifact_id=? AND query_text IS NULL
+                """).param(invalid.artifactId()).query(String.class).single())).isEqualTo("VALIDATION_FAILED");
         bind(ten1, 3, "REVOKED", "tenant_schema.orders");
         assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, false))
                 .isInstanceOf(AccessDeniedException.class);
@@ -615,7 +655,7 @@ class P2P3PostgresIntegrationTest {
     private static RequestSecurityContext ctx(String tenantId) {
         return new RequestSecurityContext(
                 "ws_1", tenantId, "usr_1", Set.of("ANALYST"),
-                Map.of(), false, PiiTier.MASKED, "req_it", 1L, Instant.now().plusSeconds(300)
+                Map.of("statuses", List.of("paid", "sent")), false, PiiTier.MASKED, "req_it", 1L, Instant.now().plusSeconds(300)
         );
     }
 }

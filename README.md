@@ -46,7 +46,7 @@ In a second terminal run `curl -fsS http://localhost:8080/actuator/health`. Use 
 
 **Compose starts infrastructure only.** It does not import a Keycloak realm, seed a workspace, approve catalog entries or provision a warehouse. The quickstart tests above work from an empty checkout. The HTTP examples below assume a provisioned environment.
 
-1. Configure the issuer and a client that issues signed access tokens with `sub`, `workspace_id`, `tenant_id`, expiry and a top-level `roles` list. The verified `iss` and `sub` must match one principal. Include the configured audience in `aud` and the tenant’s integer `policy_revision`. Optional `row_scope_claims` accept string lists such as `{"region":["south","west"]}`. G2 still needs to compile those claims into SQL. Do not rely on region filtering yet. Keep JWT authentication enabled.
+1. Configure the issuer and a client that issues signed access tokens with `sub`, `workspace_id`, `tenant_id`, expiry and a top-level `roles` list. The verified `iss` and `sub` must match one principal. Include the configured audience in `aud` and the tenant’s integer `policy_revision`. Optional `row_scope_claims` accept string lists such as `{"region":["south","west"]}`. To require that scope, the approved source must include `"claims":[{"claim":"region","column":"region","logicalType":"STRING"}]` under `rlsPolicy`. Missing, empty or mistyped required claims deny generation. Each binding allows any listed value and all bindings must hold. Keep JWT authentication enabled.
 2. Provision the workspace, tenant, principal, active tenant membership and active PostgreSQL connection. Workspace roles also require a current workspace membership. The resolver intersects directory roles with token roles. Use a separate read-only warehouse account. Discovery reads a workspace credential. Inspection uses a tenant credential or an explicitly shared credential on a shared profile.
 3. Enable `discovery.schema_sync` and give the steward an exact `DISCOVER` grant. A steward can sync metadata using `POST /connections/pg_local/sync?schemaPattern=public` under the workspace URL below. A first sync creates drafts. Approve the source and its row policy, then call `POST /catalog/publish`. The approval and binding steps currently need administrative provisioning outside the HTTP API.
 4. Give the principal a `GENERATE` grant scoped to the approved source IDs. Grant scopes are JSON arrays of logical IDs such as `["src_public_sample_orders"]`. An empty grant scope authorizes no sources. If the profile has a nonempty `allowed_objects` list, use physical `schema.table` names there. The newest tenant binding must be active, match the latest successful observation’s schema fingerprint and endpoint and explicitly map each source, including lookup dependencies, to its physical table. For example, `{"src_public_sample_orders":"public.sample_orders"}`. Inspection also requires `INSPECT`, the `query.engine_inspection` flag and a working destination credential.
@@ -79,6 +79,8 @@ api -X PUT "$GRANTS/INSPECT" -d '{"objects":["src_public_sample_orders"]}'
 
 Only `DISCOVER` uses physical names. The other operations use logical source IDs. Raw masked fields require `UNMASK` for the source and `UNMASKED` in both token and tenant membership. The experimental evidence path also checks `EXECUTE` and separately `EXPORT`.
 
+**Upgrading to V6.** Flyway preserves legacy artifacts as `LEGACY_UNKNOWN` (schema 1). Regenerate them to obtain schema 2 and an explicit outcome. Update clients for `INSPECTION_UNAVAILABLE` and nullable SQL. Review existing catalogs before rollout. Every source needs a policy, including when `customerRlsRequired` is false. A lookup requires a direct target and either `localTenantColumn` or reviewed `globallyUniqueLookupKey: true` on the target’s sole primary key. Mandatory predicates accept up to 16 AND-connected field tests using `= TRUE`, `= FALSE`, `IS NULL` or `IS NOT NULL`.
+
 **Upgrading from V4.** Flyway V5 grants no new principal access. Re-sync the permitted objects, review the resulting fingerprint and create a new active binding for each tenant. Old observations lack an endpoint hash. Existing documents need explicit reader grants. Regenerate old artifacts before using the experimental evidence path.
 
 ### Compile sales by status without an LLM
@@ -101,7 +103,7 @@ api "$WS/queries/compile" --data-binary @- <<'JSON'
 JSON
 ```
 
-For the sample catalog a `READY` artifact contains SQL equivalent to the following.
+For a direct tenant policy without additional claim bindings, a `READY` artifact contains SQL equivalent to the following.
 
 ```sql
 SELECT t0."status" AS "status", SUM(t0."order_total") AS "total_sales"
@@ -111,7 +113,31 @@ GROUP BY t0."status"
 LIMIT 50
 ```
 
-The server owns `sys_tenant_id`. Do not send scope fields in the request. Set `inspectEngine` to true to request PostgreSQL `EXPLAIN`. Check `checks.ENGINE_INSPECTION` separately. A valid plan does not prove a business calculation is correct.
+To include paid and shipped orders, add this property to `intent`.
+
+```json
+{
+  "where": {
+    "logic": "OR",
+    "filters": [
+      {
+        "column": "status",
+        "op": "EQ",
+        "value": "paid"
+      },
+      {
+        "column": "status",
+        "op": "EQ",
+        "value": "shipped"
+      }
+    ]
+  }
+}
+```
+
+The equivalent single filter is `{"column":"status","op":"IN","value":["paid","shipped"]}`. Nested `groups` support AND/OR up to six levels and 64 total nodes including top-level filters. IN accepts 1–100 values. EQ and NEQ with null use SQL null tests. Top-level filters and the entire tree combine with AND. Only PUBLIC fields accept user filters. Tenant, mandatory and claim restrictions always apply independently.
+
+The server owns `sys_tenant_id` and `sys_claim_*`. Do not send scope fields in the request. Set `inspectEngine` to true to request PostgreSQL `EXPLAIN`. Check `checks.ENGINE_INSPECTION` separately. A valid plan does not prove a business calculation is correct.
 
 ### Add a business definition and ask a question
 
@@ -136,6 +162,7 @@ Treat the English question as an example. The model can return a different inter
 | `CLARIFICATION_REQUIRED` | Correct unknown sources, aliases or missing grouping keys. |
 | `UNSUPPORTED` | Revisit the measure grain or join path. |
 | `DENIED` or HTTP 403 | Check policy, grants, credentials and the latest binding with the administrator. |
+| `INSPECTION_UNAVAILABLE` | Check the inspection flag, timeout or destination availability. No SQL is returned. |
 | `VALIDATION_FAILED` | Review the inspection failure and destination schema before retrying. |
 
 ## Troubleshooting

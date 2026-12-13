@@ -25,8 +25,10 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
     private final JdbcClient jdbcClient;
     private final PostgresWarehouseDialect dialect;
 
-    public PostgresReadOnlyConnector(JdbcClient jdbcClient, PostgresWarehouseDialect dialect) {
-        this.jdbcClient = jdbcClient;
+    public PostgresReadOnlyConnector(javax.sql.DataSource dataSource, PostgresWarehouseDialect dialect, int timeoutSeconds) {
+        var template = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        template.setQueryTimeout(Math.clamp(timeoutSeconds, 1, 15));
+        this.jdbcClient = JdbcClient.create(template);
         this.dialect = dialect;
     }
 
@@ -111,8 +113,14 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
             }
             String planJson = spec.query(String.class).single();
             return new ExplainResult(true, planJson, null);
-        } catch (Exception ex) {
-            return new ExplainResult(false, null, "Destination rejected plan inspection");
+        } catch (org.springframework.dao.DataAccessException ex) {
+            String code = "INSPECTION_UNAVAILABLE";
+            if (ex.getMostSpecificCause() instanceof java.sql.SQLException sql && sql.getSQLState() != null) {
+                String state = sql.getSQLState();
+                if (state.equals("57014")) code = "INSPECTION_TIMEOUT";
+                else if (state.startsWith("22") || state.startsWith("42") && !state.equals("42501")) code = "INVALID_PLAN";
+            }
+            return new ExplainResult(false, null, code);
         }
     }
 

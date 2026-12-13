@@ -14,7 +14,7 @@ public final class QueryContractModels {
     }
 
     public enum QueryStatus {
-        READY, CLARIFICATION_REQUIRED, UNSUPPORTED, DENIED, VALIDATION_FAILED
+        READY, CLARIFICATION_REQUIRED, UNSUPPORTED, DENIED, VALIDATION_FAILED, INSPECTION_UNAVAILABLE
     }
 
     public enum CheckStatus {
@@ -68,6 +68,15 @@ public final class QueryContractModels {
         }
     }
 
+    public enum Logic { AND, OR }
+
+    public record FilterGroup(Logic logic, List<FilterItem> filters, List<FilterGroup> groups) {
+        public FilterGroup {
+            filters = filters == null ? List.of() : List.copyOf(filters);
+            groups = groups == null ? List.of() : List.copyOf(groups);
+        }
+    }
+
     public record StructuredQueryIntent(
             String primarySourceId,
             List<String> joinProposalIds,
@@ -75,8 +84,14 @@ public final class QueryContractModels {
             List<FilterItem> filters,
             List<String> groupBy,
             List<OrderItem> orderBy,
-            Integer limit
+            Integer limit,
+            FilterGroup where
     ) {
+        public StructuredQueryIntent(String primarySourceId, List<String> joinProposalIds, List<SelectItem> select,
+                                     List<FilterItem> filters, List<String> groupBy, List<OrderItem> orderBy, Integer limit) {
+            this(primarySourceId, joinProposalIds, select, filters, groupBy, orderBy, limit, null);
+        }
+
         public StructuredQueryIntent {
             joinProposalIds = joinProposalIds == null ? List.of() : List.copyOf(joinProposalIds);
             select = select == null ? List.of() : List.copyOf(select);
@@ -126,5 +141,7 @@ public final class QueryContractModels {
             Map<String, CheckStatus> checks,
             String reason
     ) {
+        @com.fasterxml.jackson.annotation.JsonProperty(value = "schemaVersion", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+        public int schemaVersion() { return 2; }
     }
 }

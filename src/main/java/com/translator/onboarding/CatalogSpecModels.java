@@ -52,13 +52,25 @@ public final class CatalogSpecModels {
         }
     }
 
+    public record ClaimBinding(String claim, String column, String logicalType) {}
+
     public record RlsPolicySpec(
             RlsMode mode,
             String tenantColumn,
             String lookupSourceId,
             String localKey,
-            String lookupKey
+            String lookupKey,
+            String localTenantColumn,
+            Boolean globallyUniqueLookupKey,
+            List<ClaimBinding> claims
     ) {
+        public RlsPolicySpec {
+            claims = claims == null ? List.of() : List.copyOf(claims);
+        }
+
+        public RlsPolicySpec(RlsMode mode, String tenantColumn, String lookupSourceId, String localKey, String lookupKey) {
+            this(mode, tenantColumn, lookupSourceId, localKey, lookupKey, null, false, List.of());
+        }
     }
 
     public record FieldSpec(
@@ -103,6 +115,8 @@ public final class CatalogSpecModels {
         }
     }
 
+    public record JoinKey(String leftColumn, String rightColumn) {}
+
     public record AcceptedRelationship(
             String proposalId,
             String leftSourceId,
@@ -110,9 +124,23 @@ public final class CatalogSpecModels {
             String joinType,
             String leftColumn,
             String rightColumn,
-            Cardinality cardinality
+            Cardinality cardinality,
+            List<JoinKey> additionalKeys
     ) {
+        public AcceptedRelationship(String proposalId, String leftSourceId, String rightSourceId, String joinType,
+                                    String leftColumn, String rightColumn, Cardinality cardinality) {
+            this(proposalId, leftSourceId, rightSourceId, joinType, leftColumn, rightColumn, cardinality, List.of());
+        }
+
+        public List<JoinKey> keys() {
+            var keys = new java.util.ArrayList<JoinKey>();
+            keys.add(new JoinKey(leftColumn, rightColumn));
+            keys.addAll(additionalKeys);
+            return List.copyOf(keys);
+        }
+
         public AcceptedRelationship {
+            additionalKeys = additionalKeys == null ? List.of() : List.copyOf(additionalKeys);
             if (joinType == null || joinType.isBlank()) {
                 joinType = "INNER";
             }

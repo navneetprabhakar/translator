@@ -146,12 +146,15 @@ public class GovernedExecutionService {
 
     static Map<String, Object> buildBoundParameters(RequestSecurityContext ctx, QueryArtifact artifact) {
         Map<String, Object> params = new LinkedHashMap<>();
+        if (artifact.reservedSecurityParameters().stream().anyMatch(key -> !"sys_tenant_id".equals(key))) {
+            throw new SecurityException("Execution requires claim rebinding");
+        }
         if (artifact.reservedSecurityParameters().contains("sys_tenant_id")) {
             params.put("sys_tenant_id", ctx.tenantId());
         }
         if (artifact.userParameters() != null) {
             for (Map.Entry<String, TypedParam> entry : artifact.userParameters().entrySet()) {
-                if ("sys_tenant_id".equals(entry.getKey())) {
+                if (entry.getKey().startsWith("sys_")) {
                     throw new SecurityException("User parameter cannot shadow sys_tenant_id");
                 }
                 params.put(entry.getKey(), entry.getValue().value());

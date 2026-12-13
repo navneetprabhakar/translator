@@ -183,17 +183,15 @@ public class CatalogSyncService {
     }
 
     private static String mapLogicalType(String nativeType) {
-        String lower = nativeType == null ? "" : nativeType.toLowerCase();
-        if (lower.contains("int") || lower.contains("numeric") || lower.contains("decimal") || lower.contains("double")) {
-            return "NUMBER";
-        }
-        if (lower.contains("timestamp") || lower.contains("date")) {
-            return "TIMESTAMP";
-        }
-        if (lower.contains("bool")) {
-            return "BOOLEAN";
-        }
-        return "STRING";
+        return switch (nativeType == null ? "" : nativeType.toLowerCase(java.util.Locale.ROOT)) {
+            case "smallint", "integer", "bigint", "int2", "int4", "int8", "real", "double precision",
+                    "numeric", "decimal" -> "NUMBER";
+            case "timestamp", "timestamptz", "timestamp with time zone", "timestamp without time zone" -> "TIMESTAMP";
+            case "date" -> "DATE";
+            case "boolean", "bool" -> "BOOLEAN";
+            case "text", "character", "character varying", "varchar", "char" -> "STRING";
+            default -> "UNKNOWN";
+        };
     }
 
     public record SyncSummary(String syncId, int tablesSynced, int driftedSources, List<String> sourceIds) {

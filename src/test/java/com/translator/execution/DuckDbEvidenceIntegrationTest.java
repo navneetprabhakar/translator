@@ -71,6 +71,7 @@ class DuckDbEvidenceIntegrationTest {
                                     new FieldSpec("order_id", "VARCHAR", "STRING", false, true, AccessPolicy.PUBLIC, "order_id"),
                                     new FieldSpec("tenant_id", "VARCHAR", "STRING", false, false, AccessPolicy.FILTER_ONLY, "tenant_id"),
                                     new FieldSpec("period_tag", "VARCHAR", "STRING", false, false, AccessPolicy.PUBLIC, "period_tag"),
+                                    new FieldSpec("is_deleted", "boolean", "BOOLEAN", false, false, AccessPolicy.FILTER_ONLY, "is_deleted"),
                                     new FieldSpec("order_total", "DECIMAL", "NUMBER", false, false, AccessPolicy.PUBLIC, "order_total")
                             ),
                             new RlsPolicySpec(RlsMode.DIRECT_COLUMN, "tenant_id", null, null, null),

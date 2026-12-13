@@ -1,5 +1,6 @@
 package com.translator.query;
 
+import com.translator.ContentHash;
 import com.translator.connector.DestinationConnectionRegistry.Binding;
 import com.translator.connector.DestinationConnectionRegistry;
 import com.translator.connector.WarehouseConnector.ExplainResult;
@@ -11,7 +12,6 @@ import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.QueryContract;
 import com.translator.query.QueryContractModels.QueryStatus;
 import com.translator.query.QueryContractModels.StructuredQueryIntent;
-import com.translator.query.QueryContractModels.TypedParam;
 import com.translator.state.repository.FeatureFlagService;
 import com.translator.state.security.AccessLedger;
 import com.translator.state.security.RequestSecurityContext;
@@ -22,8 +22,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.sql.Timestamp;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -82,7 +84,7 @@ public class QueryGenerationService {
         if (outcome.artifact().status() == QueryStatus.DENIED) {
             new AccessLedger(jdbcClient, tx).recordDecision(context, "COMPILE", connectionId, false);
         }
-        QueryArtifact finalArtifact = maybeInspectEngine(context, connectionId, outcome.artifact(), inspectEngine, inspect, binding);
+        QueryArtifact finalArtifact = maybeInspectEngine(context, connectionId, outcome, inspectEngine, inspect, binding);
 
         persistContractAndArtifact(context, outcome.contract(), finalArtifact, binding);
         return finalArtifact;
@@ -91,42 +93,48 @@ public class QueryGenerationService {
     private QueryArtifact maybeInspectEngine(
             RequestSecurityContext context,
             String connectionId,
-            QueryArtifact artifact,
+            CompilationOutcome outcome,
             boolean inspectEngine, boolean inspect, Binding binding
     ) {
+        var artifact = outcome.artifact();
         if (!inspectEngine || artifact.status() != QueryStatus.READY || artifact.queryText() == null) {
             return artifact;
         }
-        if (!inspect) {
-            Map<String, CheckStatus> checks = new LinkedHashMap<>(artifact.checks());
-            checks.put("ENGINE_INSPECTION", CheckStatus.UNSUPPORTED);
-            return new QueryArtifact(
-                    artifact.artifactId(), artifact.contractId(), artifact.status(),
-                    artifact.catalogRevision(), artifact.dialect(), artifact.queryText(),
-                    artifact.userParameters(), artifact.reservedSecurityParameters(),
-                    artifact.citations(), Map.copyOf(checks), artifact.reason()
-            );
+        var checks = new LinkedHashMap<>(artifact.checks());
+        ExplainResult result;
+        if (inspect) {
+            var params = new LinkedHashMap<>(outcome.reservedValues());
+            artifact.userParameters().forEach((name, typed) -> params.put(name, typed.value()));
+            try {
+                result = destinationRegistry.inspect(context, connectionId, binding, artifact.queryText(), params);
+            } catch (IllegalArgumentException ex) {
+                result = new ExplainResult(false, null, "INVALID_PLAN");
+            } catch (org.springframework.dao.DataAccessException | com.zaxxer.hikari.pool.HikariPool.PoolInitializationException ex) {
+                result = new ExplainResult(false, null, "INSPECTION_UNAVAILABLE");
+            }
+        } else {
+            result = new ExplainResult(false, null, "INSPECTION_DISABLED");
         }
+        checks.put("ENGINE_INSPECTION", !inspect ? CheckStatus.UNSUPPORTED :
+                result.valid() ? CheckStatus.PASS : CheckStatus.FAIL);
+        if (!result.valid()) {
+            var status = "INVALID_PLAN".equals(result.failureReason())
+                    ? QueryStatus.VALIDATION_FAILED : QueryStatus.INSPECTION_UNAVAILABLE;
+            return new QueryArtifact(artifact.artifactId(), artifact.contractId(), status,
+                    artifact.catalogRevision(), artifact.dialect(), null, Map.of(), List.of(), List.of(),
+                    Map.copyOf(checks), result.failureReason());
+        }
+        return new QueryArtifact(artifact.artifactId(), artifact.contractId(), artifact.status(),
+                artifact.catalogRevision(), artifact.dialect(), artifact.queryText(), artifact.userParameters(),
+                artifact.reservedSecurityParameters(), artifact.citations(), Map.copyOf(checks), null);
+    }
 
-        Map<String, Object> explainParams = new LinkedHashMap<>();
-        if (artifact.reservedSecurityParameters().contains("sys_tenant_id")) {
-            explainParams.put("sys_tenant_id", context.tenantId());
-        }
-        for (Map.Entry<String, TypedParam> entry : artifact.userParameters().entrySet()) {
-            explainParams.put(entry.getKey(), entry.getValue().value());
-        }
-
-        ExplainResult result = destinationRegistry.inspect(context, connectionId, binding, artifact.queryText(), explainParams);
-        Map<String, CheckStatus> checks = new LinkedHashMap<>(artifact.checks());
-        checks.put("ENGINE_INSPECTION", result.valid() ? CheckStatus.PASS : CheckStatus.FAIL);
-        QueryStatus effectiveStatus = result.valid() ? QueryStatus.READY : QueryStatus.VALIDATION_FAILED;
-        return new QueryArtifact(
-                artifact.artifactId(), artifact.contractId(), effectiveStatus,
-                artifact.catalogRevision(), artifact.dialect(), artifact.queryText(),
-                artifact.userParameters(), artifact.reservedSecurityParameters(),
-                artifact.citations(), Map.copyOf(checks),
-                result.valid() ? artifact.reason() : result.failureReason()
-        );
+    private String contextHash(RequestSecurityContext context) {
+        var claims = new TreeMap<String, List<String>>();
+        context.rowScopeClaims().forEach((key, values) -> claims.put(key, values.stream().sorted().toList()));
+        return ContentHash.sha256Hex(objectMapper.writeValueAsString(List.of(context.workspaceId(),
+                context.tenantId(), context.principalId(), context.roles().stream().sorted().toList(),
+                claims, context.crossTenantAllowed(), context.piiTier(), context.policyRevision())));
     }
 
     private void persistContractAndArtifact(
@@ -134,7 +142,8 @@ public class QueryGenerationService {
             QueryContract contract,
             QueryArtifact artifact, Binding binding
     ) {
-        String contractJson = objectMapper.writeValueAsString(contract);
+        String contractJson = objectMapper.writeValueAsString(artifact.status() == QueryStatus.READY
+                ? contract : Map.of("contractId", contract.contractId(), "scopeId", contract.scopeId()));
         String checksJson = objectMapper.writeValueAsString(artifact.checks());
         String userParamsJson = objectMapper.writeValueAsString(artifact.userParameters());
         String reservedJson = objectMapper.writeValueAsString(artifact.reservedSecurityParameters());
@@ -151,15 +160,15 @@ public class QueryGenerationService {
                     .param(contract.scopeId())
                     .param(context.principalId())
                     .param(context.policyRevision())
-                    .param(context.requestId())
+                    .param(contextHash(context))
                     .param(Timestamp.from(context.expiresAt()))
                     .update();
 
             jdbcClient.sql("""
                     INSERT INTO query_contracts (
                         workspace_id, tenant_id, contract_id, scope_id, catalog_revision,
-                        connection_id, language_family, dialect, binding_version, unmasked_sources, contract_json, checks_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB))
+                        connection_id, language_family, dialect, binding_version, unmasked_sources, contract_json, checks_json, operator_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), 'postgres-v2')
                     """)
                     .param(context.workspaceId())
                     .param(context.tenantId())
@@ -178,8 +187,8 @@ public class QueryGenerationService {
             jdbcClient.sql("""
                     INSERT INTO query_artifacts (
                         workspace_id, tenant_id, artifact_id, contract_id, catalog_revision, dialect,
-                        query_text, user_parameters, reserved_security_parameters, citations, checks_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB))
+                        query_text, user_parameters, reserved_security_parameters, citations, checks_json, status, reason, schema_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), ?, ?, ?)
                     """)
                     .param(context.workspaceId())
                     .param(context.tenantId())
@@ -187,11 +196,14 @@ public class QueryGenerationService {
                     .param(artifact.contractId())
                     .param(artifact.catalogRevision())
                     .param(artifact.dialect())
-                    .param(artifact.queryText() != null ? artifact.queryText() : "")
+                    .param(artifact.queryText())
                     .param(userParamsJson)
                     .param(reservedJson)
                     .param(citationsJson)
                     .param(checksJson)
+                    .param(artifact.status().name())
+                    .param(artifact.reason())
+                    .param(artifact.schemaVersion())
                     .update();
             return null;
         });

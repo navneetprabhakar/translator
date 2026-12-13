@@ -15,6 +15,8 @@ Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PAT
 
 The PostgreSQL G1 milestone covers authorized discovery, offline generation and optional inspection with fixture bindings. The [G1 evidence](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md#g1-implementation-evidence-13-december-2026) records the tested scope. End-to-end self-service provisioning and publication remain pending.
 
+G2 covers PostgreSQL generation with reviewed tenant and claim rules, composite joins, bounded filters and optional plan inspection. Only READY responses contain SQL. Missing grants deny access. Requested inspection that times out or is disabled returns INSPECTION_UNAVAILABLE. An invalid plan returns VALIDATION_FAILED. Generation grants no permission to execute.
+
 ## 1 Product purpose and release boundary
 
 Build the originally requested multi-language query generator with default document-backed RAG, optional graph-backed context, auto-discovery and generated field descriptions. Apply the reference system's governance principles to this core. Metric/entity/record QA and T0–T3 RCA remain planned, separately enabled extensions; they are not prerequisites for generating a query. Models resolve intent against grounded knowledge; server code owns binding, authorization, supported transformations and validation. Numerical answers and RCA require the execution/evidence extension.

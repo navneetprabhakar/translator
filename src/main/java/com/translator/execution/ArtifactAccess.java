@@ -26,7 +26,7 @@ public record ArtifactAccess(JdbcClient jdbc, ScopedTransactionExecutor tx, Feat
                         JOIN query_contracts q USING(workspace_id,tenant_id,contract_id,connection_id)
                         JOIN request_scopes r ON r.workspace_id=q.workspace_id AND r.tenant_id=q.tenant_id AND r.scope_id=q.scope_id
                         JOIN query_artifacts a ON a.workspace_id=q.workspace_id AND a.tenant_id=q.tenant_id
-                            AND a.contract_id=q.contract_id AND a.artifact_id=f.contract_json->>'artifactId'
+                            AND a.status='READY' AND a.contract_id=q.contract_id AND a.artifact_id=f.contract_json->>'artifactId'
                         WHERE f.workspace_id=:ws AND f.tenant_id=:tenant AND r.principal_id=:principal
                           AND r.policy_revision=:rev AND f.expires_at>now()
                           AND a.query_text=f.contract_json->>'queryText' AND a.query_text<>''

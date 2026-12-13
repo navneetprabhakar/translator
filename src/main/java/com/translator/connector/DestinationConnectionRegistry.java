@@ -271,7 +271,8 @@ public class DestinationConnectionRegistry implements AutoCloseable {
         ds.setMaximumPoolSize(4);
         ds.setMinimumIdle(0);
         ds.setConnectionTimeout(5000);
-        var connector = new PostgresReadOnlyConnector(JdbcClient.create(ds), postgresDialect);
+        ds.setConnectionInitSql("SET statement_timeout = 10000");
+        var connector = new PostgresReadOnlyConnector(ds, postgresDialect, 10);
         pools.put(scope, new PooledConnector(version, ds, connector));
         return connector;
     }

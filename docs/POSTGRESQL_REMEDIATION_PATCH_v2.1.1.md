@@ -22,7 +22,7 @@ Checkboxes track acceptance. Production deployment remains out of scope. Product
 
 ### Implementation sequence for 13 December 2026
 
-This work queue follows the release gates below. Partial compiler coverage does not close G2.
+This work queue follows the release gates below. Steps 1–3 have local G1 and G2 evidence below.
 
 | Order | Work | Dependency and acceptance |
 |---|---|---|
@@ -126,7 +126,7 @@ The PostgreSQL 17 fixture passed `mvn clean test -B` with 52 tests and zero skip
 | `PostgresQueryCompilerTest` and `P5AgentPostgresIntegrationTest` | Explicit mappings including joins and lookup dependencies, source-specific unmasking, offline generation without credentials, execution and export denials followed by scoped grants. |
 | Gateway and MCP tests | Controller role checks, cross-workspace rejection, JWT-only context and tool argument boundaries. |
 
-V5 requires fresh observations for legacy bindings. The latest relevant sync must match the connection endpoint and stored fingerprint. The active binding remains an administrative assertion of the reviewed logical mapping. Full source compatibility, catalog publication and revocation during delivery remain G3. Region predicates remain G2. Access accounting caps authorization checks at 600 per tenant per database minute. One request can invoke multiple checks. Provider token and warehouse usage accounting remain separate gates.
+V5 requires fresh observations for legacy bindings. The latest relevant sync must match the connection endpoint and stored fingerprint. The active binding remains an administrative assertion of the reviewed logical mapping. Full source compatibility, catalog publication and revocation during delivery remain G3. G2 applies explicitly bound region claims. Access accounting caps authorization checks at 600 per tenant per database minute. One request can invoke multiple checks. Provider token and warehouse usage accounting remain separate gates.
 
 ### G1 acceptance
 
@@ -143,15 +143,15 @@ Affected areas: PostgresQueryCompiler, QueryContractModels, PostgresWarehouseDia
 
 ### Implementation checklist
 
-- [ ] R2.1 Build an explicit relational plan with source instances, aliases, oriented joins, typed expressions and scan-local policy predicates before SQL rendering.
-- [ ] R2.2 Evaluate join cardinality in traversal direction and aggregate safety at the measure's source grain. Reject unqualified fan-out, ambiguous/disconnected paths and unsupported duplicate/cyclic/self-join patterns.
-- [ ] R2.3 Preserve outer-join semantics by filtering inputs or appropriately scoped ON expressions, not nullable-side predicates in the final WHERE. Initially permit only a validated one-hop JOIN_LOOKUP to a DIRECT_COLUMN source; reject cycles/deeper chains. Require composite correlation or a verified globally unique lookup key: filtering a lookup by tenant is insufficient when the same local ID exists in different tenants. Mandatory and claim predicates apply to lookup inputs too.
-- [ ] R2.4 Validate projection/grouping consistency, aggregate argument types, alias uniqueness, ordering, supported null behavior, IN arrays and logical-to-PostgreSQL parameter conversion.
-- [ ] R2.5 Support bounded AND/OR expression trees; compose security predicates outside user disjunctions. Bind values as data, never identifiers/operators.
-- [ ] R2.6 Enforce PUBLIC/FILTER_ONLY/MASKED/FORBIDDEN in every supported context. FILTER_ONLY is server-predicate-only; sensitive joins and aggregate/masking behavior require explicit compiled policy. Add typed claim-to-field bindings to source policy; missing/empty required claims deny access, values within a claim use OR/IN and distinct required claims combine with AND. Unknown required claim bindings fail closed. A customerRlsRequired=false flag cannot authorize an unfiltered tenant query; only reviewed public-dimension exemptions apply in this slice.
-- [ ] R2.7 Convert mandatory predicate fragments to a bounded validated expression form. Reject unbound fields, external scans, unapproved functions and unsupported syntax; do not implement an arbitrary SQL equivalence engine.
-- [ ] R2.8 Replace regex EXPLAIN parameter substitution with real typed binding against the resolved destination, with hard timeout/cancellation and no EXPLAIN ANALYZE.
-- [ ] R2.9 Persist truthful artifact status/reason, interpretation, context/binding/policy/operator versions and per-check outcomes. Use the outcome rules in Section 14: READY means supported structural validation passed with no known semantic/engine validation failure, never executed or execution-authorized. Persist failure status/reason, not empty SQL masquerading as success; do not report READY plus a known invalid-query inspection result.
+- [x] R2.1 Build an explicit relational plan with source instances, aliases, oriented joins, typed expressions and scan-local policy predicates before SQL rendering.
+- [x] R2.2 Evaluate join cardinality in traversal direction and aggregate safety at the measure's source grain. Reject unqualified fan-out, ambiguous/disconnected paths and unsupported duplicate/cyclic/self-join patterns.
+- [x] R2.3 Preserve outer-join semantics by filtering inputs or appropriately scoped ON expressions, not nullable-side predicates in the final WHERE. Initially permit only a validated one-hop JOIN_LOOKUP to a DIRECT_COLUMN source; reject cycles/deeper chains. Require composite correlation or a verified globally unique lookup key: filtering a lookup by tenant is insufficient when the same local ID exists in different tenants. Mandatory and claim predicates apply to lookup inputs too.
+- [x] R2.4 Validate projection/grouping consistency, aggregate argument types, alias uniqueness, ordering, supported null behavior, IN arrays and logical-to-PostgreSQL parameter conversion.
+- [x] R2.5 Support bounded AND/OR expression trees; compose security predicates outside user disjunctions. Bind values as data, never identifiers/operators.
+- [x] R2.6 Enforce PUBLIC/FILTER_ONLY/MASKED/FORBIDDEN in every supported context. FILTER_ONLY is server-predicate-only; sensitive joins and aggregate/masking behavior require explicit compiled policy. Add typed claim-to-field bindings to source policy; missing/empty required claims deny access, values within a claim use OR/IN and distinct required claims combine with AND. Unknown required claim bindings fail closed. A customerRlsRequired=false flag cannot authorize an unfiltered tenant query; only reviewed public-dimension exemptions apply in this slice.
+- [x] R2.7 Convert mandatory predicate fragments to a bounded validated expression form. Reject unbound fields, external scans, unapproved functions and unsupported syntax; do not implement an arbitrary SQL equivalence engine.
+- [x] R2.8 Replace regex EXPLAIN parameter substitution with real typed binding against the resolved destination, with hard timeout/cancellation and no EXPLAIN ANALYZE.
+- [x] R2.9 Persist truthful artifact status/reason, interpretation, context/binding/policy/operator versions and per-check outcomes. Use the outcome rules in Section 14: READY means supported structural validation passed with no known semantic/engine validation failure, never executed or execution-authorized. Persist failure status/reason, not empty SQL masquerading as success; do not report READY plus a known invalid-query inspection result.
 
 ### G2 acceptance
 
@@ -162,6 +162,13 @@ Affected areas: PostgresQueryCompiler, QueryContractModels, PostgresWarehouseDia
 - Test typed decimal/timestamp/boolean/array parameters and EQ/null semantics. Quotes and SQL-like text inside literals remain inert data.
 - Attempts to filter/group/order/join on restricted fields fail according to policy. OR cannot widen mandatory scope. Test empty/missing required claims, composite tenant-local IDs in JOIN_LOOKUP, lookup mandatory predicates and attempts to disable tenant filtering via workspace policy.
 - Masked queries with PostgreSQL casts survive typed EXPLAIN. INSPECT denial, timeout and engine errors have explicit outcomes; no result-producing SELECT is substituted for inspection.
+
+### G2 implementation evidence, 13 December 2026
+
+- `mvn clean test -B` on Java 21.0.10 and PostgreSQL 17.12 passed 60 tests with zero skips. `G2PostgresIntegrationTest` compares rows as a SELECT-only warehouse role. The composite LEFT join retains IDs 1, 2 and 3. The lookup returns only 1 and 6 despite overlapping tenant keys, a deleted parent and a user disjunction covering every row.
+- Native tests exercise masked casts, decimal IN lists, booleans, offset timestamps, null tests, quoted data and cancellation under a table lock. `PostgresQueryCompilerTest` covers direction, repeated measures, rejected paths, restricted fields, policy grammar, missing policies and expression bounds.
+- `P2P3PostgresIntegrationTest` verifies authorization, real EXPLAIN with reserved claims, disabled inspection, unsupported aggregates, failed planning and V6 outcomes through tenant-scoped JDBC. Successful contracts store structured intent. Failed contracts retain identifiers and checks without intent values. Pre-compile authorization refusals use the decision ledger.
+- Qualification is limited to reviewed fixtures. Global uniqueness requires explicit catalog attestation and a sole primary key. Composite discovery and live binding compatibility belong to G3. Claim-bound execution remains disabled.
 
 ## 7. R3 — Repair catalog identity and lifecycle
 

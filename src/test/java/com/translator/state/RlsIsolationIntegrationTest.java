@@ -167,7 +167,7 @@ class RlsIsolationIntegrationTest {
 
     @Test
     void postgresConnectorIntrospectsTablesAndRunsNonExecutingExplain() {
-        PostgresReadOnlyConnector connector = new PostgresReadOnlyConnector(adminClient, new PostgresWarehouseDialect());
+        PostgresReadOnlyConnector connector = new PostgresReadOnlyConnector(adminPool, new PostgresWarehouseDialect(), 10);
         List<DiscoveredTable> tables = connector.introspectSchema("public");
         assertThat(tables).extracting(DiscoveredTable::tableName).contains("workspaces", "tenant_quotas");
 

@@ -5,8 +5,6 @@ import com.translator.onboarding.CatalogSpecModels.AcceptedRelationship;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
 import com.translator.onboarding.CatalogSpecModels.DocStatus;
-import com.translator.onboarding.CatalogSpecModels.RlsMode;
-import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
 import com.translator.onboarding.CatalogSpecModels.WorkspacePolicySpec;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -92,9 +90,11 @@ public class SemanticCompilerService {
             errors.add("No approved valid DataSourceSpec documents available to compile");
         }
 
-        if (effectivePolicy.customerRlsRequired()) {
-            for (DataSourceSpec source : validSources.values()) {
-                validateRls(source, validSources, errors);
+        for (DataSourceSpec source : validSources.values()) {
+            try {
+                CatalogRules.validateSource(source, validSources);
+            } catch (IllegalArgumentException ex) {
+                errors.add(source.id() + " " + ex.getMessage());
             }
         }
 
@@ -102,22 +102,13 @@ public class SemanticCompilerService {
                 ? List.of()
                 : acceptedRelationships.stream().sorted(Comparator.comparing(AcceptedRelationship::proposalId)).toList();
 
+        var proposals = new java.util.HashSet<String>();
         for (AcceptedRelationship rel : sortedRels) {
-            DataSourceSpec left = validSources.get(rel.leftSourceId());
-            DataSourceSpec right = validSources.get(rel.rightSourceId());
-            if (left == null) {
-                errors.add("Relationship " + rel.proposalId() + " references missing left source " + rel.leftSourceId());
-                continue;
-            }
-            if (right == null) {
-                errors.add("Relationship " + rel.proposalId() + " references missing right source " + rel.rightSourceId());
-                continue;
-            }
-            if (left.findField(rel.leftColumn()) == null) {
-                errors.add("Relationship " + rel.proposalId() + " left column missing: " + rel.leftSourceId() + "." + rel.leftColumn());
-            }
-            if (right.findField(rel.rightColumn()) == null) {
-                errors.add("Relationship " + rel.proposalId() + " right column missing: " + rel.rightSourceId() + "." + rel.rightColumn());
+            if (!proposals.add(rel.proposalId())) errors.add("Duplicate proposal " + rel.proposalId());
+            try {
+                CatalogRules.validateJoin(rel, validSources.get(rel.leftSourceId()), validSources.get(rel.rightSourceId()));
+            } catch (IllegalArgumentException ex) {
+                errors.add(rel.proposalId() + " " + ex.getMessage());
             }
         }
 
@@ -128,43 +119,6 @@ public class SemanticCompilerService {
         String revisionHash = computeCanonicalHash(workspaceId, effectivePolicy, validSources, sortedRels);
         CompiledCatalog catalog = new CompiledCatalog(workspaceId, revisionHash, effectivePolicy, validSources, sortedRels);
         return new CompilationResult(true, catalog, List.of());
-    }
-
-    private static void validateRls(
-            DataSourceSpec source,
-            Map<String, DataSourceSpec> allSources,
-            List<String> errors
-    ) {
-        RlsPolicySpec rls = source.rlsPolicy();
-        if (rls == null || rls.mode() == null) {
-            errors.add("Source " + source.id() + " requires rlsPolicy when customerRlsRequired=true");
-            return;
-        }
-        switch (rls.mode()) {
-            case DIRECT_COLUMN -> {
-                if (isBlank(rls.tenantColumn()) || source.findField(rls.tenantColumn()) == null) {
-                    errors.add("Source " + source.id() + " DIRECT_COLUMN tenantColumn missing: " + rls.tenantColumn());
-                }
-            }
-            case JOIN_LOOKUP -> {
-                if (isBlank(rls.lookupSourceId()) || isBlank(rls.localKey()) || isBlank(rls.lookupKey())) {
-                    errors.add("Source " + source.id() + " JOIN_LOOKUP requires lookupSourceId, localKey, and lookupKey");
-                    return;
-                }
-                if (source.findField(rls.localKey()) == null) {
-                    errors.add("Source " + source.id() + " JOIN_LOOKUP localKey missing: " + rls.localKey());
-                }
-                DataSourceSpec lookup = allSources.get(rls.lookupSourceId());
-                if (lookup == null) {
-                    errors.add("Source " + source.id() + " JOIN_LOOKUP target source missing: " + rls.lookupSourceId());
-                } else if (lookup.findField(rls.lookupKey()) == null) {
-                    errors.add("Source " + source.id() + " JOIN_LOOKUP lookupKey missing on " + lookup.id() + ": " + rls.lookupKey());
-                }
-            }
-            case EXEMPT_PUBLIC_DIM -> {
-                // Allowed only via explicit reviewed exemption in DataSourceSpec.
-            }
-        }
     }
 
     private String computeCanonicalHash(

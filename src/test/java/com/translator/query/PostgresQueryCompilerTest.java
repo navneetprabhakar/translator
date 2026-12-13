@@ -14,6 +14,8 @@ import com.translator.query.PostgresQueryCompiler.CompilationOutcome;
 import com.translator.query.QueryContractModels.AggregateOp;
 import com.translator.query.QueryContractModels.CheckStatus;
 import com.translator.query.QueryContractModels.FilterItem;
+import com.translator.query.QueryContractModels.FilterGroup;
+import com.translator.query.QueryContractModels.Logic;
 import com.translator.query.QueryContractModels.FilterOp;
 import com.translator.query.QueryContractModels.OrderItem;
 import com.translator.query.QueryContractModels.QueryArtifact;
@@ -68,7 +70,7 @@ class PostgresQueryCompilerTest {
         assertThat(artifact.queryText())
                 .contains("FROM \"analytics\".\"public\".\"orders\" t0")
                 .contains("t0.\"tenant_id\" = :sys_tenant_id")
-                .contains("(is_deleted = FALSE)")
+                .contains("t0.\"is_deleted\" = FALSE")
                 .contains("t0.\"created_at\" >= :p_1")
                 .contains("GROUP BY t0.\"status\"")
                 .contains("ORDER BY \"total_sales\" DESC")
@@ -156,7 +158,7 @@ class PostgresQueryCompilerTest {
         assertThat(safeArtifact.status()).isEqualTo(QueryStatus.READY);
         assertThat(safeArtifact.queryText())
                 .contains("FROM \"ten_104_schema\".\"custom_order_items\" t0")
-                .contains("IN (SELECT lk.\"order_id\" FROM \"analytics\".\"public\".\"orders\" lk WHERE lk.\"tenant_id\" = :sys_tenant_id AND (is_deleted = FALSE))");
+                .contains("EXISTS (SELECT 1 FROM \"analytics\".\"public\".\"orders\" lk WHERE lk.\"order_id\" = t0.\"order_id\" AND lk.\"tenant_id\" = :sys_tenant_id AND lk.\"is_deleted\" = FALSE)");
     }
 
     @Test
@@ -202,7 +204,7 @@ class PostgresQueryCompilerTest {
         assertThat(leftArtifact.status()).isEqualTo(QueryStatus.READY);
         assertThat(leftArtifact.queryText())
                 .contains("LEFT JOIN \"analytics\".\"public\".\"customers\" t1 ON t0.\"customer_id\" = t1.\"customer_id\" AND t1.\"tenant_id\" = :sys_tenant_id")
-                .contains("WHERE t0.\"tenant_id\" = :sys_tenant_id AND (is_deleted = FALSE)");
+                .contains("WHERE t0.\"tenant_id\" = :sys_tenant_id AND t0.\"is_deleted\" = FALSE");
     }
 
     @Test
@@ -213,7 +215,7 @@ class PostgresQueryCompilerTest {
             var orders = new SelectItem("src_orders", "order_total", AggregateOp.SUM, "sales");
             var mixed = compile(catalog, "src_orders", List.of("rel_customers_orders_1_to_many"), orders, measure);
             assertThat(mixed.status()).isEqualTo(QueryStatus.UNSUPPORTED);
-            assertThat(mixed.reason()).contains("src_customers.credit", "rel_customers_orders_1_to_many");
+            assertThat(mixed.reason()).isEqualTo("Join can repeat measure rows");
             assertThat(mixed.queryText()).isNull();
             assertThat(mixed.checks()).containsEntry("GRAIN_SAFETY", CheckStatus.UNSUPPORTED);
         }
@@ -290,6 +292,86 @@ class PostgresQueryCompilerTest {
         }
     }
 
+    @Test
+    void rejectsUnsafeCatalogPredicatesAndLookupsEvenWhenWorkspaceFlagIsOff() {
+        var orders = sampleCatalog().sources().get("src_orders");
+        var select = new SelectItem(null, "order_id", null, null);
+        for (String predicate : List.of("is_deleted = false OR true", "missing IS NULL", "lower(status) IS NULL",
+                "exists (select 1 from orders)", "status = true", "internal_secret IS NOT NULL")) {
+            assertThat(compile(replacePolicy(orders, orders.rlsPolicy(), predicate), orders.id(), List.of(), select).status())
+                    .isEqualTo(QueryStatus.DENIED);
+        }
+        assertThat(compile(replacePolicy(orders, null, null), orders.id(), List.of(), select).status())
+                .isEqualTo(QueryStatus.DENIED);
+        var items = sampleCatalog().sources().get("src_order_items");
+        for (String target : List.of("src_orders", "src_order_items")) {
+            var lookup = new RlsPolicySpec(RlsMode.JOIN_LOOKUP, "tenant_id", target, "order_id", "order_id");
+            assertThat(compile(replacePolicy(items, lookup, null), items.id(), List.of(), select).status())
+                    .isEqualTo(QueryStatus.DENIED);
+        }
+        var indirect = new RlsPolicySpec(RlsMode.JOIN_LOOKUP, "tenant_id", items.id(), "order_id", "order_id");
+        assertThat(compile(replacePolicy(orders, indirect, null), orders.id(), List.of(), select).status())
+                .isEqualTo(QueryStatus.DENIED);
+        var exempt = new RlsPolicySpec(RlsMode.EXEMPT_PUBLIC_DIM, null, null, null, null);
+        assertThat(compile(replacePolicy(orders, exempt, null), orders.id(), List.of(), select).status())
+                .isEqualTo(QueryStatus.DENIED);
+        assertThat(compile(replacePolicy(items, exempt, null), items.id(), List.of(), select).status())
+                .isEqualTo(QueryStatus.READY);
+    }
+
+    private static CompiledCatalog replacePolicy(DataSourceSpec source, RlsPolicySpec policy, String predicate) {
+        var catalog = sampleCatalog();
+        var sources = new java.util.HashMap<>(catalog.sources());
+        sources.put(source.id(), new DataSourceSpec(source.id(), source.fqn(), source.objectKind(), source.fields(),
+                policy, predicate, List.of(), null));
+        return new CompiledCatalog(catalog.workspaceId(), "rev", new WorkspacePolicySpec("POSTGRES", false, 10, 100),
+                sources, catalog.relationships());
+    }
+
+    @Test
+    void deniesRestrictedFiltersKeysAndRawGrouping() {
+        var catalog = sampleCatalog();
+        var id = new SelectItem(null, "order_id", null, null);
+        for (String column : List.of("tenant_id", "internal_secret", "customer_email")) {
+            var filter = new FilterItem(null, column, FilterOp.EQ, "value");
+            var intent = new StructuredQueryIntent("src_orders", null, List.of(id), List.of(filter), null, null, null);
+            var denied = compiler.compile(ctx(PiiTier.MASKED), catalog, "pg", "scope", intent, TABLES).artifact();
+            assertThat(denied.status()).isEqualTo(QueryStatus.DENIED);
+            assertThat(denied.reason()).doesNotContain(column);
+            var join = new AcceptedRelationship("bad", "src_orders", "src_customers", "INNER",
+                    column, "customer_id", Cardinality.MANY_TO_ONE);
+            var bad = new CompiledCatalog(catalog.workspaceId(), "rev", catalog.policy(), catalog.sources(), List.of(join));
+            assertThat(compile(bad, "src_orders", List.of("bad"), id).status()).isEqualTo(QueryStatus.DENIED);
+        }
+        for (String column : List.of("tenant_id", "internal_secret")) {
+            for (boolean group : List.of(true, false)) {
+                var intent = new StructuredQueryIntent("src_orders", null, List.of(id), null,
+                        group ? List.of(column) : null, group ? null : List.of(new OrderItem(column, null)), null);
+                assertThat(compiler.compile(ctx(PiiTier.MASKED), catalog, "pg", "scope", intent, TABLES).artifact().status())
+                        .isEqualTo(QueryStatus.DENIED);
+            }
+        }
+    }
+
+    @Test
+    void boundsTreesAndListsAndRejectsRepeatedPaths() {
+        var catalog = sampleCatalog();
+        var id = new SelectItem(null, "order_id", null, null);
+        String edge = "rel_customers_orders_1_to_many";
+        assertThat(compile(catalog, "src_orders", List.of(edge, edge), id).status()).isEqualTo(QueryStatus.UNSUPPORTED);
+        var leaf = new FilterItem(null, "status", FilterOp.EQ, "paid");
+        var deep = new FilterGroup(Logic.AND, List.of(leaf), null);
+        for (int i = 0; i < 6; i++) deep = new FilterGroup(Logic.OR, null, List.of(deep));
+        for (var group : List.of(deep, new FilterGroup(Logic.AND, java.util.Collections.nCopies(64, leaf), null),
+                new FilterGroup(Logic.OR, List.of(new FilterItem(null, "status", FilterOp.IN, List.of())), null),
+                new FilterGroup(Logic.OR, List.of(new FilterItem(null, "status", FilterOp.IN,
+                        java.util.Collections.nCopies(101, "paid"))), null))) {
+            var intent = new StructuredQueryIntent("src_orders", null, List.of(id), null, null, null, null, group);
+            assertThat(compiler.compile(ctx(PiiTier.MASKED), catalog, "pg", "scope", intent, TABLES).artifact().status())
+                    .isEqualTo(QueryStatus.CLARIFICATION_REQUIRED);
+        }
+    }
+
     private QueryArtifact compile(CompiledCatalog catalog, String primary, List<String> joins, SelectItem... items) {
         var intent = new StructuredQueryIntent(primary, joins, List.of(items), List.of(), List.of(), List.of(), 10);
         return compiler.compile(ctx(PiiTier.MASKED), catalog, "pg_main", "scp_1", intent, TABLES).artifact();
@@ -311,6 +393,7 @@ class PostgresQueryCompilerTest {
                         new FieldSpec("customer_id", "text", "STRING", false, false, AccessPolicy.PUBLIC, "customer_id"),
                         new FieldSpec("customer_email", "text", "STRING", true, false, AccessPolicy.MASKED, "customer_email"),
                         new FieldSpec("internal_secret", "text", "STRING", true, false, AccessPolicy.FORBIDDEN, "internal_secret"),
+                        new FieldSpec("is_deleted", "boolean", "BOOLEAN", false, false, AccessPolicy.FILTER_ONLY, "is_deleted"),
                         new FieldSpec("order_total", "numeric", "NUMBER", false, false, AccessPolicy.PUBLIC, "order_total"),
                         new FieldSpec("status", "text", "STRING", false, false, AccessPolicy.PUBLIC, "status"),
                         new FieldSpec("created_at", "timestamptz", "TIMESTAMP", false, false, AccessPolicy.PUBLIC, "created_at")
@@ -336,7 +419,7 @@ class PostgresQueryCompilerTest {
                         new FieldSpec("order_id", "text", "STRING", false, false, AccessPolicy.PUBLIC, "order_id"),
                         new FieldSpec("line_amount", "numeric", "NUMBER", false, false, AccessPolicy.PUBLIC, "line_amount")
                 ),
-                new RlsPolicySpec(RlsMode.JOIN_LOOKUP, "tenant_id", "src_orders", "order_id", "order_id"),
+                new RlsPolicySpec(RlsMode.JOIN_LOOKUP, "tenant_id", "src_orders", "order_id", "order_id", null, true, List.of()),
                 null, List.of(), null
         );
 
