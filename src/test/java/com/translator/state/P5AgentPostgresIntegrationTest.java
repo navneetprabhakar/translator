@@ -12,7 +12,6 @@ import com.translator.onboarding.CatalogAuthoringRepository;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
 import com.translator.onboarding.CatalogSpecModels.DocKind;
-import com.translator.onboarding.CatalogSpecModels.DocStatus;
 import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.RlsMode;
 import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
@@ -58,6 +57,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.translator.connector.WarehouseFixture.approve;
 import static com.translator.connector.WarehouseFixture.observe;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -159,9 +159,9 @@ class P5AgentPostgresIntegrationTest {
         });
 
         CatalogAuthoringRepository catalogRepo = new CatalogAuthoringRepository(appClient, scopedTx, new SemanticCompilerService(MAPPER), MAPPER);
-        catalogRepo.saveDocumentVersion("ws_p5", DocKind.WORKSPACE_POLICY, "policy", DocStatus.APPROVED,
+        approve(catalogRepo, "ws_p5", DocKind.WORKSPACE_POLICY, "policy",
                 new WorkspacePolicySpec("POSTGRES", true, 100, 1000), "usr_p5");
-        catalogRepo.saveDocumentVersion("ws_p5", DocKind.DATA_SOURCE, "src_orders", DocStatus.APPROVED,
+        approve(catalogRepo, "ws_p5", DocKind.DATA_SOURCE, "src_orders",
                 new DataSourceSpec("src_orders", "main.orders", "TABLE",
                         List.of(
                                 new FieldSpec("tenant_id", "VARCHAR", "STRING", false, false, AccessPolicy.FILTER_ONLY, "tenant_id"),
@@ -170,7 +170,7 @@ class P5AgentPostgresIntegrationTest {
                         new RlsPolicySpec(RlsMode.DIRECT_COLUMN, "tenant_id", null, null, null),
                         null, List.of(), null),
                 "usr_p5");
-        assertThat(catalogRepo.publishSnapshot("ws_p5").success()).isTrue();
+        assertThat(catalogRepo.publishSnapshot("ws_p5",0).success()).isTrue();
 
         RequestSecurityContext ten1 = ctx("ten_1");
         RequestSecurityContext ten2 = ctx("ten_2");
@@ -188,7 +188,7 @@ class P5AgentPostgresIntegrationTest {
                     """).update();
             return null;
         });
-        observe(appClient, scopedTx, "ws_p5", "offline_pg", "fixture", "main.orders");
+        observe(appClient, scopedTx, ten1, "offline_pg", "fixture", "main.orders");
         QueryGenerationService qgs = new QueryGenerationService(
                 catalogRepo,
                 new PostgresQueryCompiler(new PostgresWarehouseDialect()),

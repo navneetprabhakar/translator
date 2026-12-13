@@ -12,7 +12,6 @@ import com.translator.onboarding.CatalogSpecModels.ClaimBinding;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
 import com.translator.onboarding.CatalogSpecModels.DocKind;
-import com.translator.onboarding.CatalogSpecModels.DocStatus;
 import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.RlsMode;
 import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
@@ -61,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.translator.connector.WarehouseFixture.approve;
 import static com.translator.connector.WarehouseFixture.observe;
 import static com.translator.connector.WarehouseFixture.tenantConnector;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -260,6 +260,16 @@ class P2P3PostgresIntegrationTest {
             assertThat(tables.getFirst().columns().getFirst().name()).isEqualTo("alternate_key");
             assertThat(registry.discover(actor, "pg_local", "public").tables().getFirst().columns())
                     .extracting("name").contains("order_total").doesNotContain("alternate_key");
+            var repo = new CatalogAuthoringRepository(appClient,scopedTx,new SemanticCompilerService(MAPPER),MAPPER);
+            var sync = new CatalogSyncService(registry,repo,appClient,scopedTx,MAPPER);
+            var other = sync.syncSchema(actor,"alternate","public");
+            var local = sync.syncSchema(actor,"pg_local","public");
+            assertThat(other.observationIds()).doesNotContainAnyElementsOf(local.observationIds());
+            assertThat(scopedTx.inTenantScope(actor,true, () -> appClient.sql("""
+                    SELECT count(*) FROM latest_observations WHERE fqn='public.sample_orders'
+                    """).query(Integer.class).single())).isEqualTo(2);
+            assertThat(scopedTx.inTenantScope(ctx("ten_2"),true, () -> appClient.sql(
+                    "SELECT count(*) FROM latest_observations").query(Integer.class).single())).isZero();
             assertThatThrownBy(() -> registry.authorize(actor,"alternate",false)).isInstanceOf(AccessDeniedException.class);
             scopedTx.inTenantScope(actor, false, () -> appClient.sql("""
                     INSERT INTO tenant_credentials(workspace_id,tenant_id,connection_id,credential_id,secret_ref)
@@ -334,20 +344,24 @@ class P2P3PostgresIntegrationTest {
 
         // 1. Sync sample_orders and attach DIRECT_COLUMN RLS policy
         SyncSummary sync = syncService.syncSchema(ctx("ten_1"), "pg_local", "public");
-        assertThat(sync.sourceIds()).containsExactly("src_public_sample_orders");
-
-        DataSourceSpec synced = authoringRepo.findLatestDataSource("ws_1", "src_public_sample_orders").orElseThrow();
+        assertThat(sync.observationIds()).hasSize(1);
+        assertThat(sync.coverage()).isEqualTo("FULL");
+        assertThat(authoringRepo.documents("ws_1",null,null)).isEmpty();
+        var synced = CatalogSyncService.mergeWithHumanOverlays("src_public_sample_orders", "orders", sync.tables().getFirst(),null);
+        assertThat(synced.fields()).allMatch(f -> f.accessPolicy()==AccessPolicy.FORBIDDEN);
+        var reviewed = synced.fields().stream().map(f -> new FieldSpec(f.name(),f.nativeType(),f.logicalType(),f.nullable(),
+                f.primaryKey(), f.name().equals("tenant_id") ? AccessPolicy.FILTER_ONLY : AccessPolicy.PUBLIC, f.displayLabel())).toList();
         DataSourceSpec withRls = new DataSourceSpec(
-                synced.id(), synced.fqn(), synced.objectKind(), synced.fields(),
+                synced.id(), synced.fqn(), synced.objectKind(), reviewed,
                 new RlsPolicySpec(RlsMode.DIRECT_COLUMN, "tenant_id", null, null, null, null, false,
                         List.of(new ClaimBinding("statuses", "status", "STRING"))),
                 null, synced.partitionFields(), synced.eventTimeField()
         );
-        authoringRepo.saveDocumentVersion("ws_1", DocKind.WORKSPACE_POLICY, "policy_default", DocStatus.APPROVED,
+        approve(authoringRepo, "ws_1", DocKind.WORKSPACE_POLICY, "policy_default",
                 new WorkspacePolicySpec("POSTGRES", true, 100, 1000), "usr_1");
-        authoringRepo.saveDocumentVersion("ws_1", DocKind.DATA_SOURCE, withRls.id(), DocStatus.APPROVED, withRls, "usr_1");
+        approve(authoringRepo, "ws_1", DocKind.DATA_SOURCE, withRls.id(), withRls, "usr_1");
 
-        CompilationResult compiled = authoringRepo.publishSnapshot("ws_1");
+        CompilationResult compiled = authoringRepo.publishSnapshot("ws_1",authoringRepo.head("ws_1").version());
         assertThat(compiled.success()).isTrue();
 
         // 2. Verify private tenant RAG isolation
@@ -393,7 +407,8 @@ class P2P3PostgresIntegrationTest {
         });
         assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, false))
                 .isInstanceOf(AccessDeniedException.class);
-        bind(ten1, 1, "ACTIVE", "public.sample_orders");
+        assertThat(syncService.bind(ten1,"pg_local",new CatalogSyncService.BindingRequest(0,
+                compiled.catalog().catalogRevision(),Map.of(withRls.id(),"public.sample_orders")))).isOne();
         assertThat(qgs.generate(ten1, "pg_local", intent, false).status()).isEqualTo(QueryStatus.READY);
         assertThatThrownBy(() -> qgs.generate(ten2, "pg_local", intent, false))
                 .isInstanceOf(AccessDeniedException.class);
@@ -448,9 +463,9 @@ class P2P3PostgresIntegrationTest {
                 INSERT INTO connection_grants(workspace_id,tenant_id,principal_id,connection_id,operation,object_scope)
                 VALUES ('ws_1','ten_1','usr_1','pg_local','DISCOVER','["public.sample_orders"]')
                 """).update());
-        observe(appClient, scopedTx, "ws_1", "pg_local", "changed", "public.sample_orders");
+        observe(appClient, scopedTx, ctx("ten_1"), "pg_local", "changed", "public.sample_orders");
         assertThatThrownBy(() -> qgs.generate(ten1, "pg_local", intent, false)).isInstanceOf(AccessDeniedException.class);
-        observe(appClient, scopedTx, "ws_1", "pg_local", "fixture", "tenant_schema.orders");
+        observe(appClient, scopedTx, ctx("ten_1"), "pg_local", "fixture", "tenant_schema.orders");
         bind(ten1, 2, "ACTIVE", "tenant_schema.orders");
         assertThat(qgs.generate(ten1, "pg_local", intent, false).queryText())
                 .contains("\"tenant_schema\".\"orders\"");
@@ -488,7 +503,7 @@ class P2P3PostgresIntegrationTest {
                     (workspace_id, tenant_id, connection_id, schema_fingerprint, table_mappings, status)
                 VALUES ('ws_1','ten_1','restricted','fixture','{"orders":"shop.orders","buyers":"shop.buyers"}','ACTIVE');
                 """).update();
-        observe(appClient, scopedTx, "ws_1", "restricted", "fixture", "shop.orders", "shop.buyers");
+        observe(appClient, scopedTx, ctx("ten_1"), "restricted", "fixture", "shop.orders", "shop.buyers");
         assertThat(registry.authorize(first, "restricted", false).mappings()).containsExactlyEntriesOf(Map.of("orders", "shop.orders"));
         scopedTx.inTenantScope(first, false, () -> appClient.sql("""
                 INSERT INTO tenant_features(workspace_id,tenant_id,feature_key,enabled)
@@ -591,8 +606,9 @@ class P2P3PostgresIntegrationTest {
         scopedTx.inTenantScope(ctx, false, () -> {
             appClient.sql("""
                     INSERT INTO customer_connection_bindings
-                        (workspace_id, tenant_id, connection_id, binding_version, schema_fingerprint, table_mappings, status)
-                    VALUES ('ws_1','ten_1','pg_local',?,(SELECT source_fingerprint FROM schema_sync_runs WHERE connection_id='pg_local' ORDER BY observed_at DESC LIMIT 1),jsonb_build_object('src_public_sample_orders', ?::text),?)
+                        (workspace_id, tenant_id, connection_id, binding_version, schema_fingerprint, table_mappings, status, object_hashes, catalog_revision)
+                    SELECT 'ws_1','ten_1','pg_local',?,'fixture',jsonb_build_object('src_public_sample_orders', ?::text),?,
+                        '{"src_public_sample_orders":"fixture"}',active_revision FROM valid_catalog_head
                     """).param(version).param(table).param(status).update();
             return null;
         });

@@ -38,6 +38,10 @@ public class HybridRagService {
     }
 
     public List<RetrievedHit> searchScoped(RequestSecurityContext context, String query, int limit, Set<String> sources) {
+        return searchScoped(context,query,limit,sources,null);
+    }
+
+    public List<RetrievedHit> searchScoped(RequestSecurityContext context, String query, int limit, Set<String> sources, String revision) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
@@ -48,11 +52,11 @@ public class HybridRagService {
             if (!flags.isFeatureEnabled(context, "rag.search")) throw new AccessDeniedException("Search disabled");
             boolean catalog = flags.isFeatureEnabled(context, "query.generation")
                     && flags.isFeatureEnabled(context, "connector.postgres");
-            return retrieve(context, query, effectiveLimit, catalog ? sources : Set.of());
+            return retrieve(context, query, effectiveLimit, catalog ? sources : Set.of(),revision);
         });
     }
 
-    private List<RetrievedHit> retrieve(RequestSecurityContext context, String query, int effectiveLimit, Set<String> sources) {
+    private List<RetrievedHit> retrieve(RequestSecurityContext context, String query, int effectiveLimit, Set<String> sources, String revision) {
         return tx.inTenantScope(context, true, () -> {
             var allowed = jdbcClient.sql("""
                     SELECT DISTINCT b.source_id FROM current_source_bindings b
@@ -66,18 +70,18 @@ public class HybridRagService {
                     .filter(id -> sources == null || sources.contains(id)).toArray(String[]::new);
             List<RetrievedHit> exactCatalog = jdbcClient.sql("""
                     SELECT csi.item_id, csi.title, csi.content_text, 1.0::double precision AS score
-                    FROM workspace_catalog_head h
+                    FROM valid_catalog_head h
                     JOIN catalog_search_index csi
                       ON h.workspace_id = csi.workspace_id
                      AND h.active_revision = csi.catalog_revision
-                    WHERE h.workspace_id = ? AND csi.item_id = ANY (?)
+                    WHERE h.workspace_id = ? AND h.active_revision=coalesce(?,h.active_revision) AND csi.item_id = ANY (?)
                       AND (
                           lower(csi.item_id) = lower(?)
                           OR EXISTS (SELECT 1 FROM unnest(csi.aliases) a WHERE lower(a) = lower(?))
                       )
                     LIMIT ?
                     """)
-                    .param(context.workspaceId()).param(allowed)
+                    .param(context.workspaceId()).param(revision).param(allowed)
                     .param(query.trim())
                     .param(query.trim())
                     .param(effectiveLimit)
@@ -93,17 +97,17 @@ public class HybridRagService {
             List<RetrievedHit> lexicalCatalog = jdbcClient.sql("""
                     SELECT csi.item_id, csi.title, csi.content_text,
                            ts_rank_cd(csi.search_tsv, plainto_tsquery('english', ?)) AS score
-                    FROM workspace_catalog_head h
+                    FROM valid_catalog_head h
                     JOIN catalog_search_index csi
                       ON h.workspace_id = csi.workspace_id
                      AND h.active_revision = csi.catalog_revision
-                    WHERE h.workspace_id = ? AND csi.item_id = ANY (?)
+                    WHERE h.workspace_id = ? AND h.active_revision=coalesce(?,h.active_revision) AND csi.item_id = ANY (?)
                       AND csi.search_tsv @@ plainto_tsquery('english', ?)
                     ORDER BY score DESC
                     LIMIT ?
                     """)
                     .param(query)
-                    .param(context.workspaceId()).param(allowed)
+                    .param(context.workspaceId()).param(revision).param(allowed)
                     .param(query)
                     .param(effectiveLimit)
                     .query((rs, rowNum) -> new RetrievedHit(

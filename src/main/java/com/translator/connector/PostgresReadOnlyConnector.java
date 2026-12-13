@@ -52,22 +52,21 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
                     c.column_name,
                     c.data_type,
                     (c.is_nullable = 'YES') AS is_nullable,
-                    EXISTS (
-                        SELECT 1
-                        FROM information_schema.table_constraints tc
-                        JOIN information_schema.key_column_usage kcu
-                          ON tc.constraint_name = kcu.constraint_name
-                         AND tc.table_schema = kcu.table_schema
-                        WHERE tc.constraint_type = 'PRIMARY KEY'
-                          AND tc.table_schema = t.table_schema
-                          AND tc.table_name = t.table_name
-                          AND kcu.column_name = c.column_name
-                    ) AS is_pk
+                    format_type(a.atttypid,a.atttypmod) AS declared_type,
+                    col_description(a.attrelid,a.attnum) AS native_description,
+                    (SELECT k.ordinality::int FROM pg_index i
+                        CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(num,ordinality)
+                        WHERE i.indisprimary AND i.indrelid=a.attrelid AND k.num=a.attnum
+                          AND k.ordinality<=i.indnkeyatts) AS key_position
                 FROM information_schema.tables t
                 JOIN information_schema.columns c
                   ON t.table_schema = c.table_schema
                  AND t.table_name = c.table_name
+                JOIN pg_catalog.pg_attribute a
+                  ON a.attrelid=to_regclass(format('%I.%I',t.table_schema,t.table_name)) AND a.attname=c.column_name
                 WHERE t.table_schema LIKE ?
+                  AND has_table_privilege(format('%I.%I',t.table_schema,t.table_name),'SELECT')
+                  AND has_schema_privilege(t.table_schema,'USAGE')
                   AND (? OR t.table_schema || '.' || t.table_name = ANY (?))
                   AND t.table_schema NOT IN ('pg_catalog', 'information_schema')
                 ORDER BY t.table_schema, t.table_name, c.ordinal_position
@@ -80,7 +79,7 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
                         rs.getString("column_name"),
                         rs.getString("data_type"),
                         rs.getBoolean("is_nullable"),
-                        rs.getBoolean("is_pk")
+                        rs.getString("declared_type"), rs.getObject("key_position",Integer.class), rs.getString("native_description")
                 ))
                 .list();
 
@@ -89,11 +88,22 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
             String key = row.schema() + "." + row.tableName();
             TableAcc acc = grouped.computeIfAbsent(key, ignored ->
                     new TableAcc(row.schema(), row.tableName(), row.tableType(), new ArrayList<>()));
-            acc.columns().add(new DiscoveredColumn(row.columnName(), row.dataType(), row.nullable(), row.primaryKey()));
+            acc.columns().add(new DiscoveredColumn(row.columnName(), row.dataType(), row.nullable(), row.keyPosition()!=null,
+                    row.declaredType(),row.keyPosition(),row.nativeDescription()));
         }
         return grouped.values().stream()
                 .map(acc -> new DiscoveredTable(acc.schema(), acc.tableName(), acc.tableType(), List.copyOf(acc.columns())))
                 .toList();
+    }
+
+    // An object hidden from information_schema is not evidence of a drop.
+    List<String> confirmedMissing(List<String> requested) {
+        return jdbcClient.sql("""
+                SELECT name FROM unnest(?::text[]) names(name)
+                WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
+                    ON n.oid=c.relnamespace WHERE n.nspname=split_part(name,'.',1)
+                    AND c.relname=split_part(name,'.',2))
+                """).param(requested.toArray(String[]::new)).query(String.class).list();
     }
 
     @Override
@@ -152,7 +162,7 @@ public class PostgresReadOnlyConnector implements WarehouseConnector {
             String columnName,
             String dataType,
             boolean nullable,
-            boolean primaryKey
+            String declaredType, Integer keyPosition, String nativeDescription
     ) {
     }
 

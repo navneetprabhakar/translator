@@ -68,7 +68,7 @@ class QueryControllerSecurityTest extends com.translator.gateway.GatewayFixture 
                         )))
                 .andExpect(status().isNotFound());
 
-        mockMvc.perform(post("/api/v1/workspaces/ws_commerce/catalog/publish")
+        mockMvc.perform(post("/api/v1/workspaces/ws_commerce/catalog/publish?expectedVersion=0")
                         .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_commerce")
@@ -77,10 +77,10 @@ class QueryControllerSecurityTest extends com.translator.gateway.GatewayFixture 
                         )))
                 .andExpect(status().isForbidden());
 
-        when(authoringRepo.publishSnapshot("ws_commerce"))
+        when(authoringRepo.publishSnapshot("ws_commerce",0L))
                 .thenReturn(new CompilationResult(true, null, List.of()));
 
-        mockMvc.perform(post("/api/v1/workspaces/ws_commerce/catalog/publish")
+        mockMvc.perform(post("/api/v1/workspaces/ws_commerce/catalog/publish?expectedVersion=0")
                         .with(jwt().jwt(j -> token(j)
                                 .subject("usr_1")
                                 .claim("workspace_id", "ws_commerce")

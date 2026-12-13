@@ -16,6 +16,8 @@ G1 uses `PrincipalDirectory` for issuer and subject mapping, `GrantController` f
 
 G2 shares `CatalogRules` between publication and compilation. `PredicatePlanner` binds typed user values and verified claims separately. `PostgresPlan` renders scan-local policies and oriented joins. `QueryGenerationService` supplies transient reserved values to inspection and persists the final outcome. Experimental execution refuses claim-bound artifacts until it supports rebinding.
 
+G3 uses CatalogController for review, publication, binding and tenant uploads. CatalogSyncService writes private observations and validates binding replacements. CatalogAuthoringRepository versions proposals as RELATIONSHIP and DESCRIPTION documents alongside DATA_SOURCE and WORKSPACE_POLICY. It freezes approved revisions, compiles outside the lock, then compares the head version and manifest under the workspace lock. NaturalLanguageQueryService carries a single QueryGenerationService.Pin through scoped retrieval and compilation. Authorization is rechecked before model use, inspection and artifact persistence.
+
 ## 1. Purpose and Scope
 
 - **Product goal:** Build a Java 21 multi-tenant Text-to-SQL translator and governed analytical platform. The system auto-discovers database tables, ingests business logic into RAG, fetches data from multiple sources, analyzes metrics, and runs deterministic `T0`–`T3` Root Cause Analysis (RCA).

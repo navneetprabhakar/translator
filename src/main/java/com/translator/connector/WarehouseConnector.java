@@ -32,8 +32,14 @@ public interface WarehouseConnector {
             String name,
             String nativeType,
             boolean nullable,
-            boolean primaryKey
+            boolean primaryKey,
+            String declaredType,
+            Integer keyPosition,
+            String nativeDescription
     ) {
+        public DiscoveredColumn(String name, String nativeType, boolean nullable, boolean primaryKey) {
+            this(name,nativeType,nullable,primaryKey,nativeType,null,null);
+        }
     }
 
     record ExplainResult(

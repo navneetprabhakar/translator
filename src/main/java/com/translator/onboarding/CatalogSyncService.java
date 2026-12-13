@@ -6,8 +6,6 @@ import com.translator.connector.WarehouseConnector.DiscoveredColumn;
 import com.translator.connector.WarehouseConnector.DiscoveredTable;
 import com.translator.onboarding.CatalogSpecModels.AccessPolicy;
 import com.translator.onboarding.CatalogSpecModels.DataSourceSpec;
-import com.translator.onboarding.CatalogSpecModels.DocKind;
-import com.translator.onboarding.CatalogSpecModels.DocStatus;
 import com.translator.onboarding.CatalogSpecModels.FieldSpec;
 import com.translator.onboarding.CatalogSpecModels.RlsPolicySpec;
 import com.translator.state.security.RequestSecurityContext;
@@ -17,16 +15,17 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.TreeMap;
+import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Stage 1 Schema Sync service: introspects warehouse metadata and updates DataSourceSpec
- * physical fields while preserving human RLS policies, mandatory predicates, and field access overlays.
+ * Tenant-private observations never edit workspace documents.
  *
  * @author navneet.prabhakar
  */
@@ -54,78 +53,149 @@ public class CatalogSyncService {
     }
 
     public SyncSummary syncSchema(RequestSecurityContext ctx, String connectionId, String schemaPattern) {
-        String workspaceId = ctx.workspaceId();
-        String actorId = ctx.principalId();
-        var discovery = destinationRegistry.discover(ctx, connectionId, schemaPattern);
-        List<DiscoveredTable> tables = discovery.tables();
         String syncId = "sync_" + UUID.randomUUID();
-        String fingerprint = ContentHash.sha256Hex(objectMapper.writeValueAsString(tables));
-
-        tx.inWorkspaceScope(workspaceId, false, () -> {
-            jdbcClient.sql("""
-                    INSERT INTO schema_sync_runs (
-                        workspace_id, sync_id, connection_id, source_fingerprint, endpoint_hash, requested_objects, coverage, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'PARTIAL', 'RUNNING')
-                    """)
-                    .param(workspaceId)
-                    .param(syncId)
-                    .param(connectionId)
-                    .param(fingerprint).param(discovery.endpointHash()).param(discovery.requested().toArray(String[]::new))
-                    .update();
-            return null;
-        });
-
-        List<String> syncedIds = new ArrayList<>();
-        int driftedCount = 0;
-
-        for (DiscoveredTable table : tables) {
-            String sourceId = "src_" + table.schema() + "_" + table.tableName();
-            String fqn = table.schema() + "." + table.tableName();
-            String payloadJson = objectMapper.writeValueAsString(table);
-
-            tx.inWorkspaceScope(workspaceId, false, () -> {
+        tx.inTenantScope(ctx, false, () -> jdbcClient.sql("""
+                INSERT INTO schema_sync_runs(workspace_id,tenant_id,sync_id,connection_id,requested_schema,
+                    source_fingerprint,coverage,status)
+                VALUES (?,?,?,?,?,'PENDING','PARTIAL','RUNNING')
+                """).param(ctx.workspaceId()).param(ctx.tenantId()).param(syncId).param(connectionId)
+                .param(schemaPattern).update());
+        try {
+            var result = destinationRegistry.discover(ctx, connectionId, schemaPattern);
+            return tx.inTenantScope(ctx, false, () -> {
+                var observations = new TreeMap<String, DiscoveredTable>();
+                result.tables().forEach(t -> observations.put(t.schema() + "." + t.tableName(), t));
+                result.missing().forEach(name -> observations.put(name, null));
+                var previous = jdbcClient.sql("""
+                        SELECT fqn,object_hash FROM latest_observations WHERE connection_id=? AND fqn=ANY(?)
+                        """).param(connectionId).param(observations.keySet().toArray(String[]::new))
+                        .query(rs -> {
+                            var hashes = new HashMap<String,String>();
+                            while (rs.next()) hashes.put(rs.getString(1),rs.getString(2));
+                            return hashes;
+                        });
+                int changed = 0;
+                var ids = new ArrayList<String>();
+                for (var entry : observations.entrySet()) {
+                    String name = entry.getKey();
+                    var table = entry.getValue();
+                    String id = "obs_" + ContentHash.sha256Hex(objectMapper.writeValueAsString(List.of(
+                            ctx.workspaceId(), ctx.tenantId(), connectionId, name)));
+                    String payload = objectMapper.writeValueAsString(table);
+                    String hash = ContentHash.sha256Hex(payload);
+                    if (previous.containsKey(name) && !hash.equals(previous.get(name))) changed++;
+                    jdbcClient.sql("""
+                            INSERT INTO schema_observations(workspace_id,tenant_id,sync_id,source_id,fqn,
+                                object_kind,payload,object_hash,dropped)
+                            VALUES (?,?,?,?,?,?,?::jsonb,?,?)
+                            """).param(ctx.workspaceId()).param(ctx.tenantId()).param(syncId).param(id).param(name)
+                            .param(table != null && "VIEW".equals(table.tableType()) ? "VIEW" : "TABLE")
+                            .param(payload).param(hash).param(table == null).update();
+                    if (table != null) ids.add(id);
+                }
+                String coverage = observations.keySet().containsAll(result.requested()) ? "FULL" : "PARTIAL";
                 jdbcClient.sql("""
-                        INSERT INTO schema_observations (
-                            workspace_id, sync_id, source_id, fqn, object_kind, payload
-                        ) VALUES (?, ?, ?, ?, 'TABLE', CAST(? AS JSONB))
-                        """)
-                        .param(workspaceId)
-                        .param(syncId)
-                        .param(sourceId)
-                        .param(fqn)
-                        .param(payloadJson)
-                        .update();
-                return null;
+                        UPDATE schema_sync_runs SET status='SUCCEEDED',coverage=?,source_fingerprint=?,
+                            endpoint_hash=?,requested_objects=? WHERE sync_id=?
+                        """).param(coverage).param(ContentHash.sha256Hex(objectMapper.writeValueAsString(observations)))
+                        .param(result.endpointHash()).param(result.requested().toArray(String[]::new)).param(syncId).update();
+                return new SyncSummary(syncId, ids.size(), changed, List.copyOf(ids), coverage,
+                        List.copyOf(result.tables()), result.missing());
             });
-
-            Optional<DataSourceSpec> existingOpt = authoringRepo.findLatestDataSource(workspaceId, sourceId);
-            DataSourceSpec merged = mergeWithHumanOverlays(sourceId, fqn, table, existingOpt.orElse(null));
-            DocStatus targetStatus = (existingOpt.isPresent() && merged.rlsPolicy() != null)
-                    ? DocStatus.APPROVED
-                    : DocStatus.DRAFT;
-            int rev = authoringRepo.saveDocumentVersion(
-                    workspaceId,
-                    DocKind.DATA_SOURCE,
-                    sourceId,
-                    targetStatus,
-                    merged,
-                    actorId
-            );
-
-            if (existingOpt.isPresent() && hasDroppedColumns(existingOpt.get(), table)) {
-                authoringRepo.markDrifted(workspaceId, DocKind.DATA_SOURCE, sourceId, rev, "Warehouse column dropped");
-                driftedCount++;
-            }
-            syncedIds.add(sourceId);
+        } catch (RuntimeException ex) {
+            tx.inTenantScope(ctx, false, () -> jdbcClient.sql("""
+                    UPDATE schema_sync_runs SET status='FAILED',failure_code='SYNC_FAILED' WHERE sync_id=?
+                    """).param(syncId).update());
+            throw ex;
         }
-
-        tx.inWorkspaceScope(workspaceId, false, () -> jdbcClient.sql("""
-                UPDATE schema_sync_runs SET status='SUCCEEDED' WHERE workspace_id=? AND sync_id=?
-                """).param(workspaceId).param(syncId).update());
-        return new SyncSummary(syncId, syncedIds.size(), driftedCount, List.copyOf(syncedIds));
     }
 
-    static DataSourceSpec mergeWithHumanOverlays(
+    public record BindingRequest(int expectedVersion, String catalogRevision, Map<String,String> mappings) {}
+
+    public record BindingState(int version, String status, String catalogRevision, JsonNode mappings) {}
+
+    public BindingState binding(RequestSecurityContext ctx, String connection) {
+        return tx.inTenantScope(ctx,true, () -> jdbcClient.sql("""
+                SELECT binding_version,
+                    CASE WHEN status='ACTIVE' AND (SELECT count(*) FROM current_source_bindings c
+                        WHERE c.connection_id=b.connection_id AND c.binding_version=b.binding_version)
+                        <> (SELECT count(*) FROM jsonb_each(b.table_mappings)) THEN 'DRIFTED' ELSE status END,
+                    catalog_revision,table_mappings::text
+                FROM customer_connection_bindings b WHERE connection_id=? ORDER BY binding_version DESC LIMIT 1
+                """).param(connection).query((rs,n) -> new BindingState(rs.getInt(1),rs.getString(2),rs.getString(3),
+                        objectMapper.readTree(rs.getString(4)))).optional()
+                .orElse(new BindingState(0,"UNBOUND",null,objectMapper.createObjectNode())));
+    }
+
+    public int bind(RequestSecurityContext ctx, String connection, BindingRequest request) {
+        if (request.mappings() == null || request.mappings().size()>500) throw CatalogAuthoringRepository.conflict();
+        var sources = request.mappings().isEmpty() ? Map.<String,DataSourceSpec>of()
+                : authoringRepo.loadActiveSnapshot(ctx.workspaceId())
+                .filter(c -> c.catalogRevision().equals(request.catalogRevision()))
+                .orElseThrow(CatalogAuthoringRepository::conflict).sources();
+        return tx.inTenantScope(ctx, false, () -> {
+            jdbcClient.sql("SELECT connection_id FROM connection_profiles WHERE connection_id=? FOR UPDATE")
+                    .param(connection).query(String.class).optional().orElseThrow(CatalogAuthoringRepository::conflict);
+            int current = jdbcClient.sql("""
+                    SELECT coalesce(max(binding_version),0) FROM customer_connection_bindings WHERE connection_id=?
+                    """).param(connection).query(Integer.class).single();
+            if (current != request.expectedVersion()) throw CatalogAuthoringRepository.conflict();
+            if (request.mappings().isEmpty()) {
+                jdbcClient.sql("""
+                        INSERT INTO customer_connection_bindings(workspace_id,tenant_id,connection_id,binding_version,
+                            schema_fingerprint,status)
+                        VALUES (?,?,?,?,'REVOKED','REVOKED')
+                        """).param(ctx.workspaceId()).param(ctx.tenantId()).param(connection).param(current+1).update();
+                return current+1;
+            }
+            record Observation(String hash, DiscoveredTable table) {}
+            var observed = jdbcClient.sql("""
+                    SELECT o.fqn,o.object_hash,o.payload::text FROM latest_observations o
+                    JOIN connection_profiles p USING(workspace_id,connection_id)
+                    WHERE o.connection_id=? AND o.fqn=ANY(?) AND NOT dropped AND object_kind='TABLE'
+                      AND o.endpoint_hash=encode(sha256(convert_to(p.endpoint_uri,'UTF8')),'hex')
+                      AND p.status='ACTIVE' AND (p.allowed_objects='[]'::jsonb OR p.allowed_objects @> jsonb_build_array(o.fqn))
+                    """).param(connection).param(request.mappings().values().toArray(String[]::new)).query(rs -> {
+                        var tables = new HashMap<String,Observation>();
+                        while (rs.next()) tables.put(rs.getString(1),new Observation(rs.getString(2),
+                                objectMapper.readValue(rs.getString(3),DiscoveredTable.class)));
+                        return tables;
+                    });
+            var hashes = new TreeMap<String,String>();
+            for (var mapping : request.mappings().entrySet()) {
+                var source = sources.get(mapping.getKey());
+                var row = observed.get(mapping.getValue());
+                if (source == null || row == null || !compatible(source,row.table())) throw CatalogAuthoringRepository.conflict();
+                hashes.put(mapping.getKey(),row.hash());
+            }
+            String json = objectMapper.writeValueAsString(hashes);
+            int written = jdbcClient.sql("""
+                    INSERT INTO customer_connection_bindings(workspace_id,tenant_id,connection_id,binding_version,
+                        schema_fingerprint,table_mappings,status,object_hashes,catalog_revision)
+                    SELECT workspace_id,?,?,?,?,?::jsonb,?,?::jsonb,active_revision FROM valid_catalog_head
+                    WHERE active_revision=?
+                    """).param(ctx.tenantId()).param(connection).param(current+1).param(ContentHash.sha256Hex(json))
+                    .param(objectMapper.writeValueAsString(request.mappings())).param("ACTIVE")
+                    .param(json).param(request.catalogRevision()).update();
+            if (written != 1) throw CatalogAuthoringRepository.conflict();
+            return current + 1;
+        });
+    }
+
+    static boolean compatible(DataSourceSpec source, DiscoveredTable table) {
+        if (!"TABLE".equals(source.objectKind()) || !"BASE TABLE".equals(table.tableType())) return false;
+        if (source.fields().stream().filter(FieldSpec::primaryKey).count() !=
+                table.columns().stream().filter(DiscoveredColumn::primaryKey).count()) return false;
+        var columns = table.columns().stream().collect(Collectors.toMap(DiscoveredColumn::name,c -> c));
+        return source.fields().stream().allMatch(field -> {
+            var column = columns.get(field.name());
+            return column != null && field.nativeType().equals(column.nativeType())
+                    && field.logicalType().equals(mapLogicalType(column.nativeType()))
+                    && field.primaryKey() == column.primaryKey() && field.nullable() == column.nullable();
+        });
+    }
+
+    public static DataSourceSpec mergeWithHumanOverlays(
             String sourceId,
             String fqn,
             DiscoveredTable discovered,
@@ -134,13 +204,13 @@ public class CatalogSyncService {
         Map<String, FieldSpec> existingFields = existing == null
                 ? Map.of()
                 : existing.fields().stream().collect(Collectors.toMap(
-                        f -> f.name().toLowerCase(),
+                        FieldSpec::name,
                         f -> f,
                         (a, b) -> a
                 ));
 
         List<FieldSpec> mergedFields = discovered.columns().stream()
-                .map(col -> mergeField(col, existingFields.get(col.name().toLowerCase())))
+                .map(col -> mergeField(col, existingFields.get(col.name())))
                 .toList();
 
         RlsPolicySpec preservedRls = existing != null ? existing.rlsPolicy() : null;
@@ -169,7 +239,9 @@ public class CatalogSyncService {
     }
 
     private static FieldSpec mergeField(DiscoveredColumn col, FieldSpec existing) {
-        AccessPolicy policy = existing != null ? existing.accessPolicy() : AccessPolicy.PUBLIC;
+        AccessPolicy policy = existing != null && existing.nativeType().equals(col.nativeType())
+                && existing.primaryKey()==col.primaryKey() && existing.nullable()==col.nullable()
+                ? existing.accessPolicy() : AccessPolicy.FORBIDDEN;
         String label = existing != null ? existing.displayLabel() : col.name();
         return new FieldSpec(
                 col.name(),
@@ -194,6 +266,7 @@ public class CatalogSyncService {
         };
     }
 
-    public record SyncSummary(String syncId, int tablesSynced, int driftedSources, List<String> sourceIds) {
+    public record SyncSummary(String syncId, int tablesSynced, int driftedSources, List<String> observationIds, String coverage,
+                              List<DiscoveredTable> tables, List<String> missing) {
     }
 }

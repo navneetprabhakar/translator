@@ -23,6 +23,12 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Map;
+import com.translator.onboarding.CatalogSpecModels.DocKind;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import jakarta.validation.constraints.NotNull;
+import tools.jackson.databind.JsonNode;
 
 /**
  * P2 Catalog Onboarding, Snapshot Compilation, and Scoped RAG APIs.
@@ -64,13 +70,77 @@ public class CatalogController {
         return syncService.syncSchema(ctx, connectionId, schemaPattern);
     }
 
+    public record Draft(int expectedRevision, @NotNull JsonNode spec) {}
+    public record Review(@NotNull CatalogAuthoringRepository.Decision decision, String reason) {}
+
+    @GetMapping("/catalog/head")
+    public CatalogAuthoringRepository.Head head(@PathVariable String workspaceId, Authentication authentication) {
+        requireStewardOrAdmin(authentication,workspaceId);
+        return authoringRepo.head(workspaceId);
+    }
+
+    @GetMapping("/catalog/builds")
+    public List<Map<String,Object>> builds(@PathVariable String workspaceId, Authentication authentication) {
+        requireStewardOrAdmin(authentication,workspaceId);
+        return authoringRepo.builds(workspaceId);
+    }
+
+    @GetMapping({"/catalog/documents","/catalog/documents/{kind}/{id}"})
+    public List<CatalogAuthoringRepository.Document> documents(@PathVariable String workspaceId,
+            @PathVariable(required=false) DocKind kind, @PathVariable(required=false) String id, Authentication authentication) {
+        requireStewardOrAdmin(authentication,workspaceId);
+        return authoringRepo.documents(workspaceId,kind,id);
+    }
+
+    @PutMapping("/catalog/documents/{kind}/{id}")
+    public int draft(@PathVariable String workspaceId, @PathVariable DocKind kind, @PathVariable String id,
+                     @Valid @RequestBody Draft request, Authentication authentication) {
+        var ctx = requireStewardOrAdmin(authentication,workspaceId);
+        try {
+            return authoringRepo.draft(workspaceId,kind,id,request.expectedRevision(),request.spec(),ctx.principalId());
+        } catch (tools.jackson.core.JacksonException invalidSpec) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid catalog document");
+        }
+    }
+
+    @PostMapping("/catalog/documents/{kind}/{id}/{revision}/review")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void review(@PathVariable String workspaceId, @PathVariable DocKind kind, @PathVariable String id,
+                       @PathVariable int revision, @Valid @RequestBody Review request, Authentication authentication) {
+        var ctx = requireStewardOrAdmin(authentication,workspaceId);
+        authoringRepo.review(workspaceId,kind,id,revision,ctx.principalId(),request.decision(),request.reason());
+    }
+
     @PostMapping("/catalog/publish")
-    public CompilationResult publishCatalog(
-            @PathVariable String workspaceId,
-            Authentication authentication
-    ) {
-        RequestSecurityContext ctx = requireStewardOrAdmin(authentication, workspaceId);
-        return authoringRepo.publishSnapshot(ctx.workspaceId());
+    public CompilationResult publishCatalog(@PathVariable String workspaceId, @RequestParam(required=false) Long expectedVersion,
+                                            Authentication authentication) {
+        requireStewardOrAdmin(authentication,workspaceId);
+        if (expectedVersion==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"expectedVersion required");
+        return authoringRepo.publishSnapshot(workspaceId,expectedVersion);
+    }
+
+    @GetMapping("/connections/{connectionId}/binding")
+    public CatalogSyncService.BindingState binding(@PathVariable String workspaceId, @PathVariable String connectionId,
+                                                    Authentication authentication) {
+        var ctx = requireWorkspaceAccess(authentication,workspaceId);
+        if (!ctx.roles().contains("WORKSPACE_ADMIN")) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return syncService.binding(ctx,connectionId);
+    }
+
+    @PutMapping("/connections/{connectionId}/binding")
+    public int bind(@PathVariable String workspaceId, @PathVariable String connectionId,
+                    @RequestBody CatalogSyncService.BindingRequest request, Authentication authentication) {
+        var ctx = requireWorkspaceAccess(authentication,workspaceId);
+        if (!ctx.roles().contains("WORKSPACE_ADMIN")) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return syncService.bind(ctx,connectionId,request);
+    }
+
+    @PostMapping("/tenant/documents")
+    @ResponseStatus(HttpStatus.CREATED)
+    public IngestResult uploadTenantDocument(@PathVariable String workspaceId, @Valid @RequestBody UploadDocumentRequest request,
+                                             Authentication authentication) {
+        var ctx = requireStewardOrAdmin(authentication,workspaceId);
+        return ingestionService.ingestTenantDocument(ctx,request.documentId(),request.title(),request.mediaType(),request.text());
     }
 
     @PostMapping("/documents")

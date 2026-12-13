@@ -13,9 +13,11 @@ Primary reference: [Generalized system specification](/Users/navneetprabhakar/Do
 
 Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
 
-The PostgreSQL G1 milestone covers authorized discovery, offline generation and optional inspection with fixture bindings. The [G1 evidence](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md#g1-implementation-evidence-13-december-2026) records the tested scope. End-to-end self-service provisioning and publication remain pending.
+The PostgreSQL G1 milestone covers authorized discovery, offline generation and optional inspection with fixture bindings. The [G1 evidence](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md#g1-implementation-evidence-13-december-2026) records the tested scope.
 
 G2 covers PostgreSQL generation with reviewed tenant and claim rules, composite joins, bounded filters and optional plan inspection. Only READY responses contain SQL. Missing grants deny access. Requested inspection that times out or is disabled returns INSPECTION_UNAVAILABLE. An invalid plan returns VALIDATION_FAILED. Generation grants no permission to execute.
+
+G3 lets stewards discover authorized PostgreSQL tables, draft logical sources with explicit field and row policies, review exact revisions of sources, descriptions and relationships, and publish a consistent catalog. Workspace admins bind the published revision separately for each tenant. New warehouse columns remain unavailable until reviewed. The [local walkthrough](../README.md#publish-and-bind-the-local-sample) starts after identity and connection provisioning.
 
 ## 1 Product purpose and release boundary
 

@@ -47,8 +47,9 @@ public class NaturalLanguageQueryService {
         if (chatClient == null) {
             throw new IllegalStateException("No ChatModel configured for natural language intent extraction");
         }
-        var permitted = queryGenerationService.requireAccess(context, connectionId, inspectEngine);
-        List<RetrievedHit> hits = ragService.searchScoped(context, question, 8, permitted);
+        var pin = queryGenerationService.pin(context, connectionId, inspectEngine);
+        List<RetrievedHit> hits = ragService.searchScoped(context, question, 8, pin.binding().mappings().keySet(), pin.catalog().catalogRevision());
+        queryGenerationService.recheck(context, connectionId, pin);
         String groundedContext = hits.stream()
                 .map(h -> "[" + h.scopeKind() + ":" + h.itemId() + "] " + h.title() + " -> " + h.snippet())
                 .collect(Collectors.joining("\n"));
@@ -62,6 +63,6 @@ public class NaturalLanguageQueryService {
                 .call()
                 .entity(StructuredQueryIntent.class);
 
-        return queryGenerationService.generate(context, connectionId, intent, inspectEngine);
+        return queryGenerationService.generate(context, connectionId, intent, inspectEngine, pin);
     }
 }

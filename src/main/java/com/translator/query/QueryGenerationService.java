@@ -24,7 +24,7 @@ import java.sql.Timestamp;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import org.springframework.security.access.AccessDeniedException;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -63,29 +63,40 @@ public class QueryGenerationService {
         this.objectMapper = objectMapper;
     }
 
-    Set<String> requireAccess(RequestSecurityContext context, String connectionId, boolean inspect) {
-        return destinationRegistry.authorize(context, connectionId,
-                inspect && featureFlags.isFeatureEnabled(context, "query.engine_inspection")).mappings().keySet();
-    }
+    record Pin(CompiledCatalog catalog, Binding binding, boolean inspect) {}
 
-    public QueryArtifact generate(
-            RequestSecurityContext context,
-            String connectionId,
-            StructuredQueryIntent intent,
-            boolean inspectEngine
-    ) {
-        CompiledCatalog catalog = catalogRepo.loadActiveSnapshot(context.workspaceId())
-                .orElseThrow(() -> new IllegalStateException("No active CatalogSnapshot for workspace " + context.workspaceId()));
-
-        String scopeId = "scp_" + UUID.randomUUID();
+    Pin pin(RequestSecurityContext context, String connectionId, boolean inspectEngine) {
         boolean inspect = inspectEngine && featureFlags.isFeatureEnabled(context, "query.engine_inspection");
         var binding = destinationRegistry.authorize(context, connectionId, inspect);
+        var catalog = catalogRepo.loadActiveSnapshot(context.workspaceId())
+                .filter(snapshot -> snapshot.catalogRevision().equals(binding.catalogRevision()))
+                .orElseThrow(() -> new AccessDeniedException("Catalog unavailable"));
+        return new Pin(catalog,binding,inspect);
+    }
+
+    public QueryArtifact generate(RequestSecurityContext context, String connectionId,
+                                  StructuredQueryIntent intent, boolean inspectEngine) {
+        return generate(context,connectionId,intent,inspectEngine,pin(context,connectionId,inspectEngine));
+    }
+
+    void recheck(RequestSecurityContext context, String connection, Pin pin) {
+        if (!pin.binding().equals(destinationRegistry.authorize(context,connection,pin.inspect())))
+            throw new AccessDeniedException("Catalog access changed");
+    }
+
+    QueryArtifact generate(RequestSecurityContext context, String connectionId,
+                           StructuredQueryIntent intent, boolean inspectEngine, Pin pin) {
+        String scopeId = "scp_" + UUID.randomUUID();
+        var binding = pin.binding();
+        var catalog = pin.catalog();
+        boolean inspect = pin.inspect();
         CompilationOutcome outcome = compiler.compileBound(context, catalog, connectionId, scopeId, intent, binding.mappings(), binding.unmasked());
         if (outcome.artifact().status() == QueryStatus.DENIED) {
             new AccessLedger(jdbcClient, tx).recordDecision(context, "COMPILE", connectionId, false);
         }
         QueryArtifact finalArtifact = maybeInspectEngine(context, connectionId, outcome, inspectEngine, inspect, binding);
 
+        recheck(context,connectionId,pin);
         persistContractAndArtifact(context, outcome.contract(), finalArtifact, binding);
         return finalArtifact;
     }

@@ -14,7 +14,7 @@ public final class CatalogSpecModels {
     }
 
     public enum DocKind {
-        WORKSPACE_POLICY, DATA_SOURCE, ENTITY, METRIC, RECORD_PROFILE, RCA_PLAYBOOK
+        WORKSPACE_POLICY, DATA_SOURCE, ENTITY, METRIC, RECORD_PROFILE, RCA_PLAYBOOK, RELATIONSHIP, DESCRIPTION
     }
 
     public enum DocStatus {
@@ -84,7 +84,7 @@ public final class CatalogSpecModels {
     ) {
         public FieldSpec {
             if (accessPolicy == null) {
-                accessPolicy = AccessPolicy.PUBLIC;
+                accessPolicy = AccessPolicy.FORBIDDEN;
             }
             if (displayLabel == null || displayLabel.isBlank()) {
                 displayLabel = name;

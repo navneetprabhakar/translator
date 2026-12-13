@@ -126,7 +126,7 @@ The PostgreSQL 17 fixture passed `mvn clean test -B` with 52 tests and zero skip
 | `PostgresQueryCompilerTest` and `P5AgentPostgresIntegrationTest` | Explicit mappings including joins and lookup dependencies, source-specific unmasking, offline generation without credentials, execution and export denials followed by scoped grants. |
 | Gateway and MCP tests | Controller role checks, cross-workspace rejection, JWT-only context and tool argument boundaries. |
 
-V5 requires fresh observations for legacy bindings. The latest relevant sync must match the connection endpoint and stored fingerprint. The active binding remains an administrative assertion of the reviewed logical mapping. Full source compatibility, catalog publication and revocation during delivery remain G3. G2 applies explicitly bound region claims. Access accounting caps authorization checks at 600 per tenant per database minute. One request can invoke multiple checks. Provider token and warehouse usage accounting remain separate gates.
+V5 requires fresh observations for legacy bindings. The latest relevant sync must match the connection endpoint and stored fingerprint. The active binding remains an administrative assertion of the reviewed logical mapping. G3 adds binding compatibility, catalog publication and revocation checks. G2 applies explicitly bound region claims. Access accounting caps authorization checks at 600 per tenant per database minute. One request can invoke multiple checks. Provider token and warehouse usage accounting remain separate gates.
 
 ### G1 acceptance
 
@@ -168,7 +168,7 @@ Affected areas: PostgresQueryCompiler, QueryContractModels, PostgresWarehouseDia
 - `mvn clean test -B` on Java 21.0.10 and PostgreSQL 17.12 passed 60 tests with zero skips. `G2PostgresIntegrationTest` compares rows as a SELECT-only warehouse role. The composite LEFT join retains IDs 1, 2 and 3. The lookup returns only 1 and 6 despite overlapping tenant keys, a deleted parent and a user disjunction covering every row.
 - Native tests exercise masked casts, decimal IN lists, booleans, offset timestamps, null tests, quoted data and cancellation under a table lock. `PostgresQueryCompilerTest` covers direction, repeated measures, rejected paths, restricted fields, policy grammar, missing policies and expression bounds.
 - `P2P3PostgresIntegrationTest` verifies authorization, real EXPLAIN with reserved claims, disabled inspection, unsupported aggregates, failed planning and V6 outcomes through tenant-scoped JDBC. Successful contracts store structured intent. Failed contracts retain identifiers and checks without intent values. Pre-compile authorization refusals use the decision ledger.
-- Qualification is limited to reviewed fixtures. Global uniqueness requires explicit catalog attestation and a sole primary key. Composite discovery and live binding compatibility belong to G3. Claim-bound execution remains disabled.
+- Qualification is limited to reviewed fixtures. Global uniqueness requires explicit catalog attestation and a sole primary key. G3 verifies primary key membership and binding compatibility. Composite FK inference remains R4. Claim-bound execution remains disabled.
 
 ## 7. R3 — Repair catalog identity and lifecycle
 
@@ -176,14 +176,14 @@ Affected areas: CatalogSpecModels, CatalogSyncService, CatalogAuthoringRepositor
 
 ### Implementation checklist
 
-- [ ] R3.1 Separate stable logical source IDs from connection-qualified physical observations; keep customer-private physical observations/mappings WT-scoped without publishing private schemas into workspace knowledge. Initially support table/schema mappings to the same logical field contract; use a separately authorized workspace for incompatible logical schemas rather than introducing general catalog-overlay merging in this slice.
-- [ ] R3.2 Separate latest draft and approved heads; retain exact versioned review events. A newer draft cannot remove the last approved definition.
-- [ ] R3.3 Preserve native metadata, human overlays and AI drafts independently. Auto-approval applies only to physical observations, not access policy. New columns must remain non-queryable pending explicit policy review or a previously approved narrowly scoped import policy; never silently assign PUBLIC to new sensitive fields. Detect dropped objects/columns, changed types and keys, and invalidate affected capabilities.
-- [ ] R3.4 Stage a frozen W catalog manifest of approved logical source/policy/compiler versions; keep private physical binding versions in the WT query context manifest, not in the shared snapshot; compare expected revisions/validity during activation. Reject stale concurrent publication and preserve the existing head on failure.
-- [ ] R3.5 Pin one snapshot/context per request while rechecking current revocation before inspection and delivery. Pinning semantics does not freeze authorization or warehouse data.
-- [ ] R3.6 Make sync status honest: RUNNING until all required writes finish; SUCCEEDED only on completion; failed/partial observations retain coverage and cannot masquerade as a full sync. Make retries idempotent.
-- [ ] R3.7 Plan additive migrations/backfills after V4 with FORCE RLS and scoped FKs. Backfill only unambiguous identities/approved pointers; flag ambiguous existing rows for review. Preserve existing data and applied migration checksums.
-- [ ] R3.8 Provide scoped REST authoring endpoints to list/read/edit drafts, assign source policies, review/accept/reject relationships and descriptions, approve exact revisions, inspect build errors and publish with expected revision. Provide tenant document upload and grant/binding administration under appropriate roles. Bootstrap identity/features via a documented local setup command; no UI or GitOps system is required.
+- [x] R3.1 Separate stable logical source IDs from connection-qualified physical observations; keep customer-private physical observations/mappings WT-scoped without publishing private schemas into workspace knowledge. Initially support table/schema mappings to the same logical field contract; use a separately authorized workspace for incompatible logical schemas rather than introducing general catalog-overlay merging in this slice.
+- [x] R3.2 Separate latest draft and approved heads; retain exact versioned review events. A newer draft cannot remove the last approved definition.
+- [x] R3.3 Preserve native metadata, human overlays and AI drafts independently. Auto-approval applies only to physical observations, not access policy. New columns must remain non-queryable pending explicit policy review or a previously approved narrowly scoped import policy; never silently assign PUBLIC to new sensitive fields. Detect dropped objects/columns, changed types and keys, and invalidate affected capabilities.
+- [x] R3.4 Stage a frozen W catalog manifest of approved logical source/policy/compiler versions; keep private physical binding versions in the WT query context manifest, not in the shared snapshot; compare expected revisions/validity during activation. Reject stale concurrent publication and preserve the existing head on failure.
+- [x] R3.5 Pin one snapshot/context per request while rechecking current revocation before inspection and delivery. Pinning semantics does not freeze authorization or warehouse data.
+- [x] R3.6 Make sync status honest: RUNNING until all required writes finish; SUCCEEDED only on completion; failed/partial observations retain coverage and cannot masquerade as a full sync. Make retries idempotent.
+- [x] R3.7 Plan additive migrations/backfills after V4 with FORCE RLS and scoped FKs. Backfill only unambiguous identities/approved pointers; flag ambiguous existing rows for review. Preserve existing data and applied migration checksums.
+- [x] R3.8 Provide scoped REST authoring endpoints to list/read/edit drafts, assign source policies, review/accept/reject relationships and descriptions, approve exact revisions, inspect build errors and publish with expected revision. Provide tenant document upload and grant/binding administration under appropriate roles. Bootstrap identity/features via a documented local setup command; no UI or GitOps system is required.
 
 ### G3 acceptance
 
@@ -194,6 +194,13 @@ Affected areas: CatalogSpecModels, CatalogSyncService, CatalogAuthoringRepositor
 - A revoked customer mapping does not fall back to the workspace FQN or an older permissive version.
 - Using fixture proposals at G3 (automated drafting arrives in R4), a fresh tenant can discover, assign policy, review proposals and publish using supported APIs, without editing tables directly; stale review writes return a conflict. Failed sync is not recorded as successful. Retry does not duplicate approved versions unnecessarily.
 - Upgrade fixtures apply V1–V4 plus new migrations without data loss; ambiguous backfills remain unqualified. Rediscovering a new sensitive column never makes it selectable before review. Partial/permission-limited discovery cannot classify an unseen table as dropped; invalidate only against a successful authoritative observation of the relevant scope.
+
+### G3 implementation evidence, 13 December 2026
+
+- `mvn clean test -B` passed all 63 tests with zero skips on PostgreSQL 17.12. [G3CatalogIntegrationTest](../src/test/java/com/translator/query/G3CatalogIntegrationTest.java) migrates an existing V4 database through V7, retries the local bootstrap and exercises MockMvc with a test JWT, real memberships, scoped JDBC and read-only warehouse metadata. External OIDC login and live model calls are outside this test.
+- The fixture verifies separate draft and approved heads, explicit review decisions, stale writes, two competing publishers, retained publication on failure, tenant upload, mapping compatibility and revocation after pinning. A forced mid-sync failure rolls back all observations and leaves a failed run. The fixture distinguishes lost permission from a confirmed drop, rejects a new sensitive column from the published contract and checks key and type changes. P2P3PostgresIntegrationTest also verifies same-named objects on separate connections and sibling tenant isolation.
+- V7 preserves old rows. Approval history without an exact decision is flagged REVIEW_REQUIRED. Legacy observations with no tenant and pre-manifest snapshots cannot authorize generation. [README](../README.md#publish-and-bind-the-local-sample) documents requalification. Use the versioned catalog document API for proposal review. Automated relationship and description drafting remain R4.
+- The initial implementation accepts base tables, positive grants and exact PostgreSQL names in the existing supported identifier subset. Every distinct published catalog revision requires a fresh binding. Discovery uses an authorized workspace metadata credential. Inspection uses the tenant credential rules from G1.
 
 ## 8. R4 — Complete onboarding and contextual retrieval
 

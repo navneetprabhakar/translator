@@ -54,7 +54,7 @@ public class DestinationConnectionRegistry implements AutoCloseable {
         this.allowedHosts = Set.copyOf(allowedHosts);
     }
 
-    public record Binding(Map<String, String> mappings, Set<String> unmasked, int version, String endpointHash) {}
+    public record Binding(Map<String, String> mappings, Set<String> unmasked, int version, String endpointHash, String catalogRevision) {}
 
     public Binding authorize(RequestSecurityContext ctx, String connectionId, boolean inspect) {
         return ledger.decide(ctx, inspect ? "INSPECT" : "GENERATE", connectionId, () -> {
@@ -62,12 +62,12 @@ public class DestinationConnectionRegistry implements AutoCloseable {
             if (inspect) requireEnabled(ctx, "query.engine_inspection");
             ConnectionProfile profile = requireActivePostgresProfile(ctx.workspaceId(), connectionId);
             return tx.inTenantScope(ctx, true, () -> appJdbcClient.sql("""
-                    SELECT b.source_id,b.physical_table,b.binding_version,
+                    SELECT b.source_id,b.physical_table,b.binding_version,h.active_revision,
                            coalesce(u.object_scope @> jsonb_build_array(b.source_id),false)
                            AND EXISTS (SELECT 1 FROM tenant_memberships tm
                                WHERE tm.workspace_id=b.workspace_id AND tm.tenant_id=b.tenant_id
                                AND tm.principal_id=:principal AND tm.status='ACTIVE' AND tm.pii_tier='UNMASKED') AS raw
-                    FROM current_source_bindings b
+                    FROM current_source_bindings b JOIN valid_catalog_head h USING(workspace_id)
                     JOIN connection_grants g USING(workspace_id,tenant_id,connection_id)
                     LEFT JOIN connection_grants u ON u.workspace_id=b.workspace_id AND u.tenant_id=b.tenant_id
                         AND u.connection_id=b.connection_id AND u.principal_id=:principal AND u.operation='UNMASK'
@@ -88,16 +88,18 @@ public class DestinationConnectionRegistry implements AutoCloseable {
                         Map<String, String> mappings = new LinkedHashMap<>();
                         Set<String> raw = new HashSet<>();
                         int version = 0;
+                        String catalogRevision = null;
                         while (rs.next()) {
                             String source = rs.getString("source_id");
                             String table = rs.getString("physical_table");
                             if (!postgresDialect.validTableMapping(table)) continue;
                             version = rs.getInt("binding_version");
+                            catalogRevision = rs.getString("active_revision");
                             mappings.put(source, table);
                             if (ctx.piiTier() == PiiTier.UNMASKED && rs.getBoolean("raw")) raw.add(source);
                         }
                         if (mappings.isEmpty()) throw new AccessDeniedException("No authorized destination binding");
-                        return new Binding(Map.copyOf(mappings), Set.copyOf(raw), version, ContentHash.sha256Hex(profile.endpointUri()));
+                        return new Binding(Map.copyOf(mappings), Set.copyOf(raw), version, ContentHash.sha256Hex(profile.endpointUri()), catalogRevision);
                     }));
         });
     }
@@ -108,7 +110,7 @@ public class DestinationConnectionRegistry implements AutoCloseable {
         }
     }
 
-    public record Discovery(List<WarehouseConnector.DiscoveredTable> tables, String endpointHash, List<String> requested) {}
+    public record Discovery(List<WarehouseConnector.DiscoveredTable> tables, String endpointHash, List<String> requested, List<String> missing) {}
 
     public Discovery discover(RequestSecurityContext ctx, String connectionId, String schema) {
         return ledger.decide(ctx, "DISCOVER", connectionId, () -> {
@@ -132,7 +134,11 @@ public class DestinationConnectionRegistry implements AutoCloseable {
             synchronized (lock(scope)) {
                 var profile = requireActivePostgresProfile(ctx.workspaceId(), connectionId);
                 var connector = resolve(scope, null, profile);
-                return new Discovery(connector.introspectAllowed(schema, names), ContentHash.sha256Hex(profile.endpointUri()), names);
+                var tables = connector.introspectAllowed(schema, names);
+                var unseen = new java.util.ArrayList<>(names);
+                tables.forEach(table -> unseen.remove(table.schema() + "." + table.tableName()));
+                return new Discovery(tables, ContentHash.sha256Hex(profile.endpointUri()), names,
+                        unseen.isEmpty() ? List.of() : connector.confirmedMissing(unseen));
             }
         });
     }

@@ -25,7 +25,7 @@ import java.util.Map;
 @Service
 public class SemanticCompilerService {
 
-    public static final String COMPILER_VERSION = "1.0.0";
+    public static final String COMPILER_VERSION = "2.0.0";
 
     private final ObjectMapper objectMapper;
 

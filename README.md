@@ -23,7 +23,7 @@ The first suite exercises SQL generation without Docker. The second uses disposa
 | Sum customer credit once per customer after joining orders | Refuse the unsafe sum with `UNSUPPORTED` and no SQL. The compiler cannot infer a deduplication rule. |
 | Search for a private tenant definition | Only the owning tenant sees that document. |
 
-Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
+Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3, G2, G3 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
 
 ## Run the HTTP service locally
 
@@ -44,16 +44,23 @@ In a second terminal run `curl -fsS http://localhost:8080/actuator/health`. Use 
 | `POSTGRES_ALLOWED_HOSTS` | Comma-separated exact destination hosts. Defaults to `localhost,127.0.0.1`. Remote URLs require `?sslmode=verify-full`. Other driver options are refused. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Only needed for model-backed workflows. The ask endpoint uses the first configured chat model. |
 
-**Compose starts infrastructure only.** It does not import a Keycloak realm, seed a workspace, approve catalog entries or provision a warehouse. The quickstart tests above work from an empty checkout. The HTTP examples below assume a provisioned environment.
+**Compose starts infrastructure only.** It does not import a Keycloak realm, seed a workspace, approve catalog entries or provision a warehouse. The quickstart tests above work from an empty checkout. For the HTTP walkthrough, provision a local OIDC user with the claims below. After Flyway has run, seed the disposable Compose database with that user’s subject. This creates a demo workspace, memberships, feature flags, a local read-only role, sample tables and a connection. Use only on a fresh development database.
+
+```bash
+docker compose exec -T postgres psql -U translator_admin -d translator -v ON_ERROR_STOP=1 \
+  -v subject="${OIDC_SUBJECT:?Set the local user subject first}" < docker/postgres/bootstrap-local.sql
+```
+
+Use workspace `ws_1`, tenant `ten_1`, policy revision `1` and roles `["WORKSPACE_ADMIN","ANALYST"]`. The bootstrap uses the default issuer and maps this identity to `usr_1`.
 
 1. Configure the issuer and a client that issues signed access tokens with `sub`, `workspace_id`, `tenant_id`, expiry and a top-level `roles` list. The verified `iss` and `sub` must match one principal. Include the configured audience in `aud` and the tenant’s integer `policy_revision`. Optional `row_scope_claims` accept string lists such as `{"region":["south","west"]}`. To require that scope, the approved source must include `"claims":[{"claim":"region","column":"region","logicalType":"STRING"}]` under `rlsPolicy`. Missing, empty or mistyped required claims deny generation. Each binding allows any listed value and all bindings must hold. Keep JWT authentication enabled.
 2. Provision the workspace, tenant, principal, active tenant membership and active PostgreSQL connection. Workspace roles also require a current workspace membership. The resolver intersects directory roles with token roles. Use a separate read-only warehouse account. Discovery reads a workspace credential. Inspection uses a tenant credential or an explicitly shared credential on a shared profile.
-3. Enable `discovery.schema_sync` and give the steward an exact `DISCOVER` grant. A steward can sync metadata using `POST /connections/pg_local/sync?schemaPattern=public` under the workspace URL below. A first sync creates drafts. Approve the source and its row policy, then call `POST /catalog/publish`. The approval and binding steps currently need administrative provisioning outside the HTTP API.
+3. Enable `discovery.schema_sync` and give the steward an exact `DISCOVER` grant. A steward can sync metadata using `POST /connections/pg_local/sync?schemaPattern=public` under the workspace URL below. Review the private observation, author the logical schema and row policy, approve their exact revisions and publish using the API below.
 4. Give the principal a `GENERATE` grant scoped to the approved source IDs. Grant scopes are JSON arrays of logical IDs such as `["src_public_sample_orders"]`. An empty grant scope authorizes no sources. If the profile has a nonempty `allowed_objects` list, use physical `schema.table` names there. The newest tenant binding must be active, match the latest successful observation’s schema fingerprint and endpoint and explicitly map each source, including lookup dependencies, to its physical table. For example, `{"src_public_sample_orders":"public.sample_orders"}`. Inspection also requires `INSPECT`, the `query.engine_inspection` flag and a working destination credential.
 
 ## Use the API
 
-Set `TOKEN` to a valid access token in your shell. Use the workspace in that token. The examples assume the sample catalog from the integration fixture has been provisioned independently.
+Set `TOKEN` to a valid access token in your shell. Use the workspace in that token. The following example starts with the local seed above.
 
 ```bash
 API=http://localhost:8080/api/v1
@@ -78,6 +85,46 @@ api -X PUT "$GRANTS/INSPECT" -d '{"objects":["src_public_sample_orders"]}'
 ```
 
 Only `DISCOVER` uses physical names. The other operations use logical source IDs. Raw masked fields require `UNMASK` for the source and `UNMASKED` in both token and tenant membership. The experimental evidence path also checks `EXECUTE` and separately `EXPORT`.
+
+### Publish and bind the local sample
+
+Use a fresh local fixture and the grants above. Sync returns tenant-private metadata. Only the explicitly reviewed fields below enter the workspace catalog. Use `jq` to extract the publication revision.
+
+```bash
+api -X POST "$WS/connections/pg_local/sync?schemaPattern=public"
+DOCS="$WS/catalog/documents"
+api -X PUT "$DOCS/WORKSPACE_POLICY/default" -d '{
+  "expectedRevision":0,
+  "spec":{"dialect":"POSTGRES","customerRlsRequired":true,"defaultLimit":100,"maxLimit":1000}
+}'
+api -X PUT "$DOCS/DATA_SOURCE/src_public_sample_orders" -d '{
+  "expectedRevision":0,
+  "spec":{
+    "id":"src_public_sample_orders","objectKind":"TABLE",
+    "rlsPolicy":{"mode":"DIRECT_COLUMN","tenantColumn":"tenant_id"},
+    "fields":[
+      {"name":"order_id","nativeType":"text","logicalType":"STRING","primaryKey":true,"accessPolicy":"PUBLIC"},
+      {"name":"tenant_id","nativeType":"text","logicalType":"STRING","accessPolicy":"FILTER_ONLY"},
+      {"name":"status","nativeType":"text","logicalType":"STRING","accessPolicy":"PUBLIC"},
+      {"name":"order_total","nativeType":"numeric","logicalType":"NUMBER","accessPolicy":"PUBLIC"}
+    ]
+  }
+}'
+api "$DOCS"
+api -X POST "$DOCS/WORKSPACE_POLICY/default/1/review" -d '{"decision":"APPROVE"}'
+api -X POST "$DOCS/DATA_SOURCE/src_public_sample_orders/1/review" -d '{"decision":"APPROVE"}'
+REV=$(api -X POST "$WS/catalog/publish?expectedVersion=0" | jq -er '.catalog.catalogRevision')
+api -X PUT "$WS/connections/pg_local/binding" -d "$(jq -nc --arg rev "$REV" \
+  '{expectedVersion:0,catalogRevision:$rev,mappings:{src_public_sample_orders:"public.sample_orders"}}')"
+```
+
+- Stewards and workspace admins can list documents, read history at `GET /catalog/documents/{kind}/{id}`, and edit by sending the latest revision as `expectedRevision`. Use `APPROVE` or `REJECT` on a pending revision. Use `REVOKE` on an approved revision to invalidate snapshots using it.
+- The same workflow accepts `RELATIONSHIP` and `DESCRIPTION` proposals. For example, use `{"expectedRevision":0,"spec":{"sourceId":"src_public_sample_orders","field":"status","channel":"HUMAN","text":"Current order state"}}` at `PUT /catalog/documents/DESCRIPTION/order_state`. The [G3 HTTP fixture](src/test/java/com/translator/query/G3CatalogIntegrationTest.java) shows a two-table relationship and an AI draft rejection.
+- Read `GET /catalog/head` for the publication version and `GET /catalog/builds` for validation reports. After a conflict (409), reload and review changes. A successful publication with a different catalog revision requires a new binding.
+- Only workspace admins manage bindings. Read `GET /connections/{connectionId}/binding`, then PUT the full mapping with that version. An empty `mappings` object revokes the binding. Schema changes invalidate affected mappings. A partial sync does not prove an unseen object was dropped.
+- Upload tenant terminology with `POST /tenant/documents` using the same body as `POST /documents`. The latter is workspace-scoped.
+
+**Upgrading to V7.** Flyway preserves earlier rows. Unattributed physical observations remain available only to migration administrators. Review legacy logical documents marked `REVIEW_REQUIRED` or carrying a physical FQN, create new revisions, then approve and publish. Re-enter legacy relationship and annotation proposals through the review API. Rediscover and bind each tenant before generating. Only compatible PostgreSQL base tables qualify.
 
 **Upgrading to V6.** Flyway preserves legacy artifacts as `LEGACY_UNKNOWN` (schema 1). Regenerate them to obtain schema 2 and an explicit outcome. Update clients for `INSPECTION_UNAVAILABLE` and nullable SQL. Review existing catalogs before rollout. Every source needs a policy, including when `customerRlsRequired` is false. A lookup requires a direct target and either `localTenantColumn` or reviewed `globallyUniqueLookupKey: true` on the target’s sole primary key. Mandatory predicates accept up to 16 AND-connected field tests using `= TRUE`, `= FALSE`, `IS NULL` or `IS NOT NULL`.
 
