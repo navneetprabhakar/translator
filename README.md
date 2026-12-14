@@ -23,7 +23,26 @@ The first suite exercises SQL generation without Docker. The second uses disposa
 | Sum customer credit once per customer after joining orders | Refuse the unsafe sum with `UNSUPPORTED` and no SQL. The compiler cannot infer a deduplication rule. |
 | Search for a private tenant definition | Only the owning tenant sees that document. |
 
-Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3, G2, G3, G4, G5 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
+Run `mvn clean test` for the full suite. Without Docker, the PostgreSQL isolation, P2/P3, G2, G3, G4, G5, G6 and P5 suites can skip. Testcontainers manages the test databases separately from Compose.
+
+## Required PostgreSQL verification
+
+From a fresh checkout with Java 21, Maven, Python 3 and Docker running, use the following command. It runs a clean Maven suite and fails if a required PostgreSQL suite is missing, any test skips or the 60-case replay is incomplete.
+
+```bash
+./scripts/verify-postgres
+```
+
+To rerun just the signed HTTP journey, use `mvn -B -Dtest=G6JourneyIntegrationTest test`. The test starts three isolated pgvector/PostgreSQL 17 containers and a local server on a random port. It provisions test identities, credentials and connection profiles automatically. No Compose, Keycloak, model keys or manual database edits are needed. Testcontainers removes its containers after the JVM exits.
+
+The [journey](src/test/java/com/translator/query/G6JourneyIntegrationTest.java) uses the following sequence for orders and support tickets.
+
+1. Send a signed JWT. Confirm discovery fails before grants. Set DISCOVER, GENERATE and INSPECT grants through the API, then sync the allowed objects.
+2. Draft and approve a policy, source and composite relationship. Verify publication fails until the missing label source is reviewed. Publish and bind the approved revision to the tenant's destination.
+3. Upload a private definition of Priority, ask the [versioned questions](src/test/resources/g6/questions.psv) with inspection and retain the returned artifacts. Only the test harness runs the compiled SQL using the fixture reader. It compares sorted rows including duplicates and nulls, then repeats with additional records using the same artifacts.
+4. Check workspace mismatch, same-tenant document access and grant revocation, concurrent compilation and schema drift in one destination.
+
+Inspect `target/g6-replay.json` and `target/surefire-reports/` before another clean build. The report contains synthetic artifacts, request-linked usage, HTTP latency, catalog and context versions, retrieval mode, route and split scores. Replay supplies the proposed intent using the question key. Its token counts are fixture values. It measures the application path and cannot establish live language accuracy. The hold split is reserved for independent model evaluation.
 
 ## Run the HTTP service locally
 
@@ -266,6 +285,15 @@ TRANSLATOR_QUALIFY_LIVE=true mvn -B -Dtest=LiveProviderQualificationIT test
 ```
 
 This sends a synthetic orders question through each real Spring AI client, with fallback and embeddings disabled. Charges may apply. Require two passing cases with zero skips and retain the provider, model, route and prompt versions from the output. Repeat after changes to those settings. Ordinary `mvn test` excludes this check. Keep unqualified providers disabled.
+
+After the two-provider smoke check and steward review of the corpus, the full synthetic evaluation can be run separately for each approved model. Each command can incur 60 paid intent calls. Only run with the corresponding key and model environment variables set.
+
+```bash
+TRANSLATOR_QUALIFY_LIVE=true mvn -B -Dtest=G6JourneyIntegrationTest -Dg6.provider=OPENAI test
+TRANSLATOR_QUALIFY_LIVE=true mvn -B -Dtest=G6JourneyIntegrationTest -Dg6.provider=ANTHROPIC test
+```
+
+Require zero skips. Archive `target/g6-OPENAI.json` and `target/g6-ANTHROPIC.json` with the tested commit and model versions. Live providers receive the question and approved context only. The runner flags every mismatch for review, including alternative refusal statuses. Review the actual interpretation and both result sets before accepting a semantically equivalent alternative. Track the 90% quality targets separately from mandatory isolation and correctness checks.
 
 ## Troubleshooting
 

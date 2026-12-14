@@ -1,0 +1,28 @@
+#!/bin/sh
+# Required deterministic gate. Ordinary mvn test remains usable without Docker.
+set -eu
+cd "$(dirname "$0")/.."
+docker info >/dev/null
+mvn -B clean test -Dg6.provider=replay
+python3 - <<'PY'
+import json
+from pathlib import Path
+from xml.etree import ElementTree
+
+required = {
+    "RlsIsolationIntegrationTest", "P2P3PostgresIntegrationTest", "P5AgentPostgresIntegrationTest",
+    "G2PostgresIntegrationTest", "G3CatalogIntegrationTest", "G4KnowledgeIntegrationTest",
+    "G5GenerationIntegrationTest", "G6JourneyIntegrationTest",
+}
+for report in Path("target/surefire-reports").glob("TEST-*.xml"):
+    suite = ElementTree.parse(report).getroot()
+    if not int(suite.attrib["tests"]) or any(int(suite.attrib[k]) for k in ("skipped","errors","failures")):
+        raise SystemExit(f"Incomplete suite: {report}")
+    required.discard(suite.attrib["name"].split(".")[-1])
+if required:
+    raise SystemExit(f"Missing required suites: {sorted(required)}")
+report = json.loads(Path("target/g6-replay.json").read_text())
+if len(report["scores"]) != 60 or not all(case["correct"] for case in report["scores"]):
+    raise SystemExit("Incomplete G6 replay")
+print("PostgreSQL verification passed", report["corpusHash"])
+PY

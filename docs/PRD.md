@@ -23,6 +23,8 @@ G4 adds exact table, view and index lookup, reviewed relationship suggestions an
 
 G5 requires the same authorization, compilation, optional inspection and final artifact for equivalent typed and natural-language requests. READY includes a server-generated plan interpretation and citations. It makes no claim about result values. A malformed answer cannot trigger a semantic rewrite. Both live chat providers require separate release evidence before enablement.
 
+G6 separates deterministic application verification from live language quality. The orders and support corpus contains 40 supported and 20 adverse cases, including 16 reserved for held-out scoring. Compare the same SQL on two data distributions, require the expected refusal status on adverse cases, and report false refusals independently. Steward review and live provider evidence remain release requirements.
+
 ## 1 Product purpose and release boundary
 
 Build the originally requested multi-language query generator with default document-backed RAG, optional graph-backed context, auto-discovery and generated field descriptions. Apply the reference system's governance principles to this core. Metric/entity/record QA and T0–T3 RCA remain planned, separately enabled extensions; they are not prerequisites for generating a query. Models resolve intent against grounded knowledge; server code owns binding, authorization, supported transformations and validation. Numerical answers and RCA require the execution/evidence extension.

@@ -73,6 +73,7 @@ public record NaturalLanguageQueryService(HybridRagService rag,
         var citations=hits.stream().map(h -> new Citation(h.scopeKind(),h.itemId())).toList();
         String input=mapper.writeValueAsString(Map.of("question",question,"sources",sources,"joins",joins,"references",hits));
         var manifest=new LinkedHashMap<String,Object>();
+        manifest.put("requestId",ctx.requestId());
         manifest.put("mode",search.mode());
         manifest.put("profile",search.profile());
         manifest.put("catalog",catalog.catalogRevision());

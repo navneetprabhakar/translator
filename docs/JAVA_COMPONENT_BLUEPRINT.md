@@ -22,6 +22,8 @@ ProviderPolicy resolves current authorization and accounts for attempts using qu
 
 R5b makes QueryGenerationService the entry point for QueryController, GovernedMcpTools and QueryExecutionAgent. Its ask method delegates only intent resolution to NaturalLanguageQueryService. Typed generate bypasses retrieval and providers. Both share the pinned compile, inspect and persist path. ProviderGateway invokes the context guard before every intent attempt. PostgresQueryCompiler derives Interpretation and relationship citations from the plan. QueryExecutionAgent retains its tool allowlist and delegates generation without an independent repair loop.
 
+G6JourneyIntegrationTest provisions and drives the Spring Boot HTTP server. G6Evaluation supplies deterministic proposals in replay mode and checks native results and receipts in both replay and live modes. Live runs select SpringTransport explicitly. The required scripts/verify-postgres command checks Surefire XML for missing or skipped suites and validates the replay report.
+
 ## 1. Purpose and Scope
 
 - **Product goal:** Build a Java 21 multi-tenant Text-to-SQL translator and governed analytical platform. The system auto-discovers database tables, ingests business logic into RAG, fetches data from multiple sources, analyzes metrics, and runs deterministic `T0`–`T3` Root Cause Analysis (RCA).

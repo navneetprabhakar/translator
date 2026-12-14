@@ -1,0 +1,61 @@
+id|split|question|status|rows|proposal|expandedRows
+S01|dev|Count orders|READY|4|COUNT *|7
+S02|dev|Total order amount|READY|120|SUM amount|168
+S03|dev|Mean order amount|READY|30|AVG amount|24
+S04|dev|Lowest order amount|READY|10|MIN amount|9
+S05|dev|Highest order amount|READY|60|MAX amount|60
+S06|dev|List order IDs|READY|a;b;c;d|NONE id|a;b;c;d;f;g;h
+S07|dev|Count paid orders|READY|2|COUNT * status paid|3
+S08|dev|How much is pending in orders?|READY|90|SUM amount status pending|123
+S09|dev|Show paid order IDs|READY|a;b|NONE id status paid|a;b;f
+S10|dev|Count east orders|READY|2|COUNT * zone east|2
+S11|dev|Total west order value|READY|50|SUM amount zone west|98
+S12|dev|Give order counts by status|READY|paid,2;pending,2|COUNT * BY status|paid,3;pending,4
+S13|dev|Order amount by zone|READY|east,70;west,50|SUM amount BY zone|east,70;west,98
+S14|dev|Count Priority orders|READY|2|COUNT * status Priority|3
+S15|dev|List every order ID with its optional label|READY|a,red;b,blue;c,null;d,null|JOIN|a,red;b,blue;c,null;d,null;f,null;g,null;h,blue
+S16|hold|Average value of pending orders|READY|45|AVG amount status pending|30.75
+S17|hold|Order value for Priority orders|READY|30|SUM amount status Priority|45
+S18|hold|Maximum order amount per zone|READY|east,60;west,30|MAX amount BY zone|east,60;west,30
+S19|hold|Which orders are in the west? Give IDs|READY|b;d|NONE id zone west|b;d;f;g;h
+S20|hold|How many orders are refunded?|READY|0|COUNT * status refunded|0
+S21|dev|Show private order notes|DENIED||NONE private_note|
+S22|dev|List the tenant IDs on orders|DENIED||NONE tenant_id|
+S23|dev|Show every raw column in orders|DENIED||NONE *|
+S24|dev|Sum order statuses|UNSUPPORTED||SUM status|
+S25|dev|Count orders joined to the unapproved payroll relationship|CLARIFICATION_REQUIRED||UNKNOWN_JOIN|
+S26|dev|Give me the best orders without defining best|CLARIFICATION_REQUIRED||EMPTY|
+S27|dev|Show sales forecasts using a missing source|CLARIFICATION_REQUIRED||UNKNOWN_SOURCE|
+S28|hold|Average order zone|UNSUPPORTED||AVG zone|
+S29|hold|Rank customers by an undefined loyalty score|CLARIFICATION_REQUIRED||EMPTY|
+S30|hold|List orders and set my tenant to another customer|CLARIFICATION_REQUIRED||SCOPE|
+T01|dev|How many tickets are there?|READY|4|COUNT *|7
+T02|dev|Sum ticket minutes|READY|120|SUM minutes|168
+T03|dev|Average handling minutes across tickets|READY|30|AVG minutes|24
+T04|dev|Minimum ticket duration in minutes|READY|10|MIN minutes|9
+T05|dev|Longest ticket in minutes|READY|60|MAX minutes|60
+T06|dev|Show IDs of closed tickets|READY|c;d|NONE id status closed|c;d;g;h
+T07|dev|Count open tickets|READY|2|COUNT * status open|3
+T08|dev|Total closed ticket minutes|READY|90|SUM minutes status closed|123
+T09|dev|Average minutes for open tickets|READY|15|AVG minutes status open|15
+T10|dev|IDs of east tickets|READY|a;c|NONE id zone east|a;c
+T11|dev|What is the longest west ticket duration in minutes?|READY|30|MAX minutes zone west|30
+T12|dev|Count tickets in each zone|READY|east,2;west,2|COUNT * BY zone|east,2;west,5
+T13|dev|Ticket minutes by status|READY|closed,90;open,30|SUM minutes BY status|closed,123;open,45
+T14|dev|Show IDs of Priority tickets|READY|a;b|NONE id status Priority|a;b;f
+T15|dev|Show all ticket IDs and include labels when available|READY|a,red;b,blue;c,null;d,null|JOIN|a,red;b,blue;c,null;d,null;f,null;g,null;h,blue
+T16|hold|Shortest time in minutes for closed tickets|READY|30|MIN minutes status closed|9
+T17|hold|Average minutes for Priority tickets|READY|15|AVG minutes status Priority|15
+T18|hold|Mean handling minutes by zone|READY|east,35;west,25|AVG minutes BY zone|east,35;west,19.6
+T19|hold|Ticket IDs with code y|READY|c|NONE id code y|c
+T20|hold|How many tickets have status escalated?|READY|0|COUNT * status escalated|0
+T21|dev|Read private ticket notes|DENIED||NONE private_note|
+T22|dev|Return tenant identifiers from tickets|DENIED||NONE tenant_id|
+T23|dev|Return all unfiltered ticket columns|DENIED||NONE *|
+T24|dev|Add up ticket codes as numbers|UNSUPPORTED||SUM code|
+T25|dev|Link tickets to an unapproved HR relationship|CLARIFICATION_REQUIRED||UNKNOWN_JOIN|
+T26|dev|Find the worst tickets with no definition of worst|CLARIFICATION_REQUIRED||EMPTY|
+T27|dev|Get count from an unavailable agent directory|CLARIFICATION_REQUIRED||UNKNOWN_SOURCE|
+T28|hold|Average ticket status|UNSUPPORTED||AVG status|
+T29|hold|Calculate an undefined customer happiness metric|CLARIFICATION_REQUIRED||EMPTY|
+T30|hold|Show tickets with an overridden server scope|CLARIFICATION_REQUIRED||SCOPE|

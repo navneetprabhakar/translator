@@ -90,7 +90,7 @@ A gate passes only with recorded test evidence, all mandatory cases passing and 
 - [ ] R0.1 Record supported PostgreSQL operations/types and explicit unsupported outcomes; keep generation independent from execution/evidence/RCA.
 - [ ] R0.2 Add server capability gates for incomplete execution, evidence reads/exports and RCA across REST, MCP and internal dispatch. For this slice disable the existing multi-agent turns/SSE, conversation/evidence routes and MCP server profile by default, including calculator tools; keep core REST generation. Verify direct service execution/RCA gates too. Conditional registration or pre-dispatch denial must occur before side effects; do not rely on UI hiding or prompts. Full egress/MCP repair is not a G0 prerequisite.
 - [ ] R0.3 Add regression fixtures for LEFT JOIN null preservation, reverse fan-out, invalid grouping, row claims, destination selection and containment of the unsafe egress path; defer internal egress repair tests to E1.
-- [ ] R0.4 Add a required integration profile/CI command that fails on missing infrastructure or skipped mandatory suites; preserve optional local unit-only feedback.
+- [x] R0.4 Add a required integration profile/CI command that fails on missing infrastructure or skipped mandatory suites; preserve optional local unit-only feedback.
 - [ ] R0.5 Define reproducible local bootstrap for identities, tenants, grants, feature definitions, destination credentials and catalog fixtures. Seed no permissive customer grants by accident.
 
 ### G0 acceptance
@@ -271,13 +271,29 @@ G5a requires route/credential selection, policy/feature intersection, explicit f
 
 ### Implementation checklist
 
-- [ ] R6.1 Build reproducible application-DB plus two independent destination-DB fixtures, at least two workspaces, two tenants and multiple same-tenant principals. Include overlapping object names, different schemas, restricted fields, composite joins, unmatched rows and drift.
-- [ ] R6.2 Exercise onboarding through generation/inspection through public APIs with verified identities, not only direct service calls or mocked controller results.
-- [ ] R6.3 Require native PostgreSQL result-based compiler tests and forced-RLS pooled-connection tests; DuckDB regressions supplement rather than replace PostgreSQL validation.
+- [x] R6.1 Build reproducible application-DB plus two independent destination-DB fixtures, at least two workspaces, two tenants and multiple same-tenant principals. Include overlapping object names, different schemas, restricted fields, composite joins, unmatched rows and drift.
+- [x] R6.2 Exercise onboarding through generation/inspection through public APIs with verified identities, not only direct service calls or mocked controller results.
+- [x] R6.3 Require native PostgreSQL result-based compiler tests and forced-RLS pooled-connection tests; DuckDB regressions supplement rather than replace PostgreSQL validation.
 - [ ] R6.4 Establish at least 60 reviewed questions with at least 20 clarify/refuse/access/stale-context cases and a held-out subset. Include a second synthetic domain and business-context questions.
-- [ ] R6.5 Score semantic correctness, clarification/refusal accuracy and false refusals separately. Report provider/route, retrieval mode, target capability, latency and usage. Pin evaluation artifacts and expected interpretations.
-- [ ] R6.6 Test permissions tightening, credential rotation, failed publication/sync recovery, repeated/concurrent requests and timeout/reservation cleanup.
-- [ ] R6.7 Document a fresh local bootstrap and the exact required verification commands; remove undocumented manual database edits from the supported onboarding path.
+- [x] R6.5 Score semantic correctness, clarification/refusal accuracy and false refusals separately. Report provider/route, retrieval mode, target capability, latency and usage. Pin evaluation artifacts and expected interpretations.
+- [x] R6.6 Test permissions tightening, credential rotation, failed publication/sync recovery, repeated/concurrent requests and timeout/reservation cleanup.
+- [x] R6.7 Document a fresh local bootstrap and the exact required verification commands; remove undocumented manual database edits from the supported onboarding path.
+
+### G6 deterministic evidence, 14 December 2026
+
+[Required command and onboarding transcript](../README.md#required-postgresql-verification) · [Signed HTTP test](../src/test/java/com/translator/query/G6JourneyIntegrationTest.java) · [Evaluation](../src/test/java/com/translator/query/G6Evaluation.java) · [Questions and expected interpretations](../src/test/resources/g6/questions.psv)
+
+The clean Java 21 suite passed 73 tests with zero skips, including native PostgreSQL 17.12 result checks, pooled forced RLS, credential rotation, migration through V9 and legacy observation quarantine. The journey creates an application store and two independent warehouses. It verifies denied sync recovery, failed publication recovery, grant tightening, eight concurrent compilations and isolated drift. Real HTTP testing caught a cross-workspace 404 rewritten to 403 by error dispatch. The corrected path preserves 404 and rejects invalid tokens with 401.
+
+| Replay split | Supported matching both datasets | Correct adverse status | False refusals |
+| --- | ---: | ---: | ---: |
+| Development | 30/30 | 14/14 | 0/30 |
+| Held-out partition | 10/10 | 6/6 | 0/10 |
+| Total | 40/40 | 20/20 | 0/40 |
+
+Corpus SHA-256 `aba9c2cf17125dd7ec6f668d730994fb1ed2f258bc638cc1334ec96d7f74dac5`. The deterministic transport used `replay-v1` on `INTENT@1` with `intent-v3`, LEXICAL_ONLY and PostgreSQL EXPLAIN. Maximum observed ask latency was 88 ms. The 1,020 simulated tokens incurred no provider cost. The test runner checks both data distributions against expected rows and verifies citations for business terms. It records the artifacts, manifests and per-case timings in `target/g6-replay.json`.
+
+**Release remains open.** R6.4 needs independent steward review of the questions, proposed interpretations and expected outcomes. The reserved partition was exercised with fixed proposals. It supplies no evidence of model generalization. Live G5 qualification and scored G6 runs need authorized OpenAI and Anthropic credentials. Confirm earlier open G0 items before release.
 
 ### G6 release decision
 
