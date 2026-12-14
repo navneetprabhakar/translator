@@ -214,6 +214,26 @@ class P5AgentPostgresIntegrationTest {
 
         try (DuckDbReadOnlyConnector duckDb = DuckDbReadOnlyConnector.inMemory()) {
             duckDb.executeFixtureDdl("CREATE TABLE main.orders (tenant_id VARCHAR, amount DECIMAL(12,2)); INSERT INTO main.orders VALUES ('ten_1', 42.50), ('ten_2', 999.00);");
+            var admin=JdbcClient.create(adminPool);
+            admin.sql("UPDATE feature_definitions SET emergency_disabled=true WHERE feature_key='execution.enabled'").update();
+            try {
+                assertThatThrownBy(() -> execService.createFetchContract(ten1,artifact,"scp_1","offline_pg",24))
+                        .isInstanceOf(SecurityException.class).hasMessage("Operation disabled");
+                assertThatThrownBy(() -> execService.executeDuckDb(ten1,duckDb,"missing",artifact,1))
+                        .isInstanceOf(SecurityException.class).hasMessage("Operation disabled");
+                assertThatThrownBy(() -> evidenceStore.storeExecutionResult(ten1,"missing","run","rev",List.of(),List.of(),false))
+                        .isInstanceOf(SecurityException.class).hasMessage("Operation disabled");
+                assertThatThrownBy(() -> evidenceStore.readPage(ten1,"missing",1))
+                        .isInstanceOf(SecurityException.class).hasMessage("Operation disabled");
+                assertThatThrownBy(() -> evidenceStore.exportCsv(ten1,"missing"))
+                        .isInstanceOf(SecurityException.class).hasMessage("Operation disabled");
+                assertThat(admin.sql("""
+                        SELECT (SELECT count(*) FROM fetch_contracts) + (SELECT count(*) FROM execution_runs)
+                             + (SELECT count(*) FROM evidence_headers)
+                        """).query(Integer.class).single()).isZero();
+            } finally {
+                admin.sql("UPDATE feature_definitions SET emergency_disabled=false WHERE feature_key='execution.enabled'").update();
+            }
             String fetchRef = execService.createFetchContract(ten1, artifact, "scp_1", "offline_pg", 24);
             assertThatThrownBy(() -> execService.executeDuckDb(ten1, duckDb, fetchRef, artifact, 100))
                     .isInstanceOf(SecurityException.class);

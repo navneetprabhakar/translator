@@ -1,7 +1,5 @@
 package com.translator.mcp;
 
-import com.translator.analysis.MetricsAnalyserService.DecompositionResult;
-import com.translator.analysis.MetricsAnalyserService;
 import com.translator.query.QueryContractModels.QueryArtifact;
 import com.translator.query.QueryContractModels.StructuredQueryIntent;
 import com.translator.query.QueryGenerationService;
@@ -12,7 +10,6 @@ import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Component;
 
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -33,18 +30,15 @@ public class GovernedMcpTools {
     private final McpSecurityContextExtractor contextExtractor;
     private final HybridRagService ragService;
     private final QueryGenerationService queryGenerationService;
-    private final MetricsAnalyserService metricsAnalyser;
 
     public GovernedMcpTools(
             McpSecurityContextExtractor contextExtractor,
             HybridRagService ragService,
-            QueryGenerationService queryGenerationService,
-            MetricsAnalyserService metricsAnalyser
+            QueryGenerationService queryGenerationService
     ) {
         this.contextExtractor = contextExtractor;
         this.ragService = ragService;
         this.queryGenerationService = queryGenerationService;
-        this.metricsAnalyser = metricsAnalyser;
     }
 
     @McpTool(name = "kg_resolve_intent", description = "Search approved workspace catalog items and scoped RAG context.")
@@ -65,17 +59,6 @@ public class GovernedMcpTools {
     ) {
         RequestSecurityContext ctx = contextExtractor.requireCurrentContext();
         return queryGenerationService.generate(ctx, connectionId, intent, Boolean.TRUE.equals(inspectEngine));
-    }
-
-    @McpTool(name = "kg_compute_metric_contribution", description = "Compute deterministic DECIMAL128 additive factor decomposition.")
-    public DecompositionResult computeAdditiveContribution(
-            @McpToolParam(description = "Factor coefficients") Map<String, BigDecimal> coefficients,
-            @McpToolParam(required = false, description = "Optional constant term") BigDecimal constantTerm,
-            @McpToolParam(description = "Baseline factor values") Map<String, BigDecimal> baseline,
-            @McpToolParam(description = "Incident factor values") Map<String, BigDecimal> incident
-    ) {
-        contextExtractor.requireCurrentContext();
-        return metricsAnalyser.decomposeAdditiveExact(coefficients, constantTerm, baseline, incident);
     }
 
     @McpTool(name = "get_current_datetime", description = "Return server UTC timestamp for temporal grounding.")

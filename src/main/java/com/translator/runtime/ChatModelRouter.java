@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public record ChatModelRouter(ProviderGateway gateway) {
     public RoutedClient resolveClient(RequestSecurityContext ctx, ResolvedAgentRuntime runtime) {
         var cached=runtime.route();

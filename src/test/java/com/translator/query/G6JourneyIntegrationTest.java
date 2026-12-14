@@ -4,6 +4,12 @@ import com.nimbusds.jose.*;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.translator.analysis.MetricsAnalyserService;
+import com.translator.execution.*;
+import com.translator.gateway.AgentController;
+import com.translator.mcp.GovernedMcpTools;
+import com.translator.mcp.McpSecurityContextExtractor;
+import com.translator.runtime.*;
 import com.translator.onboarding.CatalogSpecModels.*;
 import com.translator.onboarding.CatalogSyncService.BindingRequest;
 import com.translator.provider.ProviderGateway;
@@ -56,6 +62,7 @@ class G6JourneyIntegrationTest {
     private static final HttpClient HTTP=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private static final KeyPair KEY=key();
     @LocalServerPort int port;
+    @Autowired org.springframework.context.ApplicationContext context;
 
     private static KeyPair key() {
         try { return KeyPairGenerator.getInstance("RSA").generateKeyPair(); }
@@ -170,6 +177,35 @@ class G6JourneyIntegrationTest {
                 "mediaType","text/plain","text","Priority = "+d.source()+" with status "+d.first()),201);
     }
 
+    private void verifyGeneratorOnly(Domain d,String auth) throws Exception {
+        for (Class<?> type:List.of(AgentController.class, MultiAgentOrchestratorService.class, PlanningAgent.class,
+                QueryExecutionAgent.class, ResultGenerationAgent.class, ChatModelRouter.class, RcaAgent.class,
+                ConversationMemoryRepository.class, MetricsAnalyserService.class, ArtifactAccess.class,
+                GovernedExecutionService.class, EvidenceStoreService.class, McpSecurityContextExtractor.class,
+                GovernedMcpTools.class)) {
+            assertThat(context.getBeanNamesForType(type)).as(type.getSimpleName()).isEmpty();
+        }
+        var turn=Map.of("connectionId","pg_local","question","Why did sales drop?");
+        for (String path:List.of("/agent/turns","/agent/turns/stream"))
+            request(auth,"POST",d.path()+path,turn,404);
+        for (String path:List.of("/conversations/demo/messages","/evidence/demo/pages/1","/evidence/demo/export"))
+            request(auth,"GET",d.path()+path,null,404);
+        request(auth,"GET","/mcp/sse",null,404);
+        for (String tool:List.of("compile_query_contract","kg_compute_metric_contribution","execute_query"))
+            request(auth,"POST","/mcp/message",Map.of("jsonrpc","2.0","id",1,"method","tools/call",
+                    "params",Map.of("name",tool,"arguments",Map.of())),404);
+
+        var answer=request(auth,"POST",d.path()+"/queries/compile",Map.of("connectionId","pg_local",
+                "intent",Map.of("primarySourceId",d.source(),"select",List.of(Map.of("column","*","agg","COUNT")))),200);
+        assertThat(answer.get("status").asString()).isEqualTo("READY");
+        assertThat(answer.get("checks").get("ENGINE_INSPECTION").asString()).isEqualTo("NOT_PERFORMED");
+        assertThat(db(app).sql("""
+                SELECT (SELECT count(*) FROM conversations) + (SELECT count(*) FROM agent_turn_runs)
+                     + (SELECT count(*) FROM fetch_contracts) + (SELECT count(*) FROM execution_runs)
+                     + (SELECT count(*) FROM evidence_headers) + (SELECT count(*) FROM tenant_audit_events WHERE action='MODEL')
+                """).query(Integer.class).single()).isZero();
+    }
+
     private void verifyIsolation(Domain a,Domain b,String auth,String second) throws Exception {
         String peer=token(a,"peer");
         String compile=a.path()+"/queries/compile";
@@ -236,9 +272,11 @@ class G6JourneyIntegrationTest {
         provision(a);
         provision(b);
         db(app).sql(Files.readString(ROOT.resolve("application.sql"))).update();
+        assertThat(db(app).sql("SELECT count(*) FROM connection_grants").query(Integer.class).single()).isZero();
         if (!PROVIDER.equals("replay")) configureLive();
         String auth=token(a,a.user());
         onboard(a,auth);
+        verifyGeneratorOnly(a,auth);
         onboard(b,token(b,b.user()));
         for (var item:evaluation.cases()) {
             Domain d=item.id().startsWith("S") ? a : b;

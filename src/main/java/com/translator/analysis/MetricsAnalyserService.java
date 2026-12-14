@@ -1,7 +1,5 @@
 package com.translator.analysis;
 
-import org.springframework.stereotype.Service;
-
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.util.ArrayList;
@@ -16,7 +14,6 @@ import java.util.Map;
  *
  * @author navneet.prabhakar
  */
-@Service
 public class MetricsAnalyserService {
 
     public static final MathContext MC = MathContext.DECIMAL128;

@@ -39,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Verifies MCP HMAC out-of-band context extraction, tool parameter schema isolation,
+ * Verifies MCP JWT out-of-band context extraction, tool parameter schema isolation,
  * and AgentController REST/evidence export endpoints.
  *
  * @author navneet.prabhakar
@@ -64,6 +64,8 @@ class McpSecurityAndControllerTest extends com.translator.gateway.GatewayFixture
     void mcpToolsExcludeTenantAndWorkspaceIdsFromSchemasAndRequireAuthenticatedJwt() {
         for (Method m : GovernedMcpTools.class.getDeclaredMethods()) {
             if (m.isAnnotationPresent(McpTool.class)) {
+                assertThat(m.getAnnotation(McpTool.class).name())
+                        .isIn("kg_resolve_intent", "compile_query_contract", "get_current_datetime");
                 for (Parameter p : m.getParameters()) {
                     assertThat(p.getName()).doesNotContain("workspace").doesNotContain("tenant");
                 }

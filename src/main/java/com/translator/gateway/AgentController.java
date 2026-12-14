@@ -1,5 +1,6 @@
 package com.translator.gateway;
 
+import com.translator.runtime.AnalyticsEnabled;
 import com.translator.execution.EvidenceStoreService.CsvExportResult;
 import com.translator.execution.EvidenceStoreService.EvidencePageResult;
 import com.translator.execution.EvidenceStoreService;
@@ -37,7 +38,7 @@ import java.util.concurrent.CompletableFuture;
  */
 @RestController
 @RequestMapping("/api/v1/workspaces/{workspaceId}")
-@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "translator.analytics.enabled", havingValue = "true")
+@AnalyticsEnabled
 public class AgentController {
 
     private final SecurityContextResolver contextResolver;

@@ -1,7 +1,5 @@
 package com.translator.runtime;
 
-import com.translator.analysis.MetricsAnalyserService;
-import com.translator.analysis.MetricsAnalyserService.DecompositionResult;
 import com.translator.runtime.AgentContracts.AgentHopRecord;
 import com.translator.runtime.AgentContracts.AgentRole;
 import com.translator.runtime.AgentContracts.PlanningPacket;
@@ -9,26 +7,21 @@ import com.translator.state.repository.FeatureFlagService;
 import com.translator.state.security.RequestSecurityContext;
 import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Governed RCA agent boundary.
- * Uses deterministic MetricsAnalyserService when inputs exist and fails closed
- * with INCONCLUSIVE when required P6 temporal/playbook evidence is unavailable.
  *
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public class RcaAgent {
 
     private final FeatureFlagService featureFlags;
-    private final MetricsAnalyserService analyserService;
 
-    public RcaAgent(FeatureFlagService featureFlags, MetricsAnalyserService analyserService) {
+    public RcaAgent(FeatureFlagService featureFlags) {
         this.featureFlags = featureFlags;
-        this.analyserService = analyserService;
     }
 
     public PlanningPacket investigate(
@@ -52,7 +45,7 @@ public class RcaAgent {
             return new PlanningPacket(
                     "INCONCLUSIVE",
                     canonicalScope,
-                    List.of("RCA request routed to governed RCA boundary: " + question),
+                    List.of(),
                     null,
                     null,
                     List.of(),
@@ -76,14 +69,5 @@ public class RcaAgent {
                 List.of(),
                 List.of("Missing baseline/incident EvidenceStore bindings and T3 temporal history.")
         );
-    }
-
-    public DecompositionResult computeAdditiveContribution(
-            Map<String, BigDecimal> coefficients,
-            BigDecimal constantTerm,
-            Map<String, BigDecimal> baseline,
-            Map<String, BigDecimal> incident
-    ) {
-        return analyserService.decomposeAdditiveExact(coefficients, constantTerm, baseline, incident);
     }
 }

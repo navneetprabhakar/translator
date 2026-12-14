@@ -12,6 +12,8 @@ Companions: [Product requirements](PRD.md) | [Architecture](ARCHITECTURE.md)
 
 Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
 
+G0 uses @AnalyticsEnabled for the experimental bean group. ProviderPolicy rejects ANALYTICS routes when the server setting is off, even with current tenant credentials. ArtifactAccess checks operation flags before fetch creation and verifies ownership before evidence storage, reads and export. The calculator has no MCP or RCA dispatch method. G6JourneyIntegrationTest verifies default bean absence, signed HTTP containment and zero model calls during typed compilation.
+
 G1 uses `PrincipalDirectory` for issuer and subject mapping, `GrantController` for scoped grant replacement, `DestinationConnectionRegistry` for discovery and binding resolution, `AccessLedger` for bounded accounting and decisions, and `ArtifactAccess` for evidence permissions. The current JWT resolver preserves row claims.
 
 G2 shares `CatalogRules` between publication and compilation. `PredicatePlanner` binds typed user values and verified claims separately. `PostgresPlan` renders scan-local policies and oriented joins. `QueryGenerationService` supplies transient reserved values to inspection and persists the final outcome. Experimental execution refuses claim-bound artifacts until it supports rebinding.

@@ -1,5 +1,6 @@
 package com.translator.execution;
 
+import com.translator.runtime.AnalyticsEnabled;
 import com.translator.ContentHash;
 import com.translator.connector.DuckDbReadOnlyConnector.BoundedExecutionResult;
 import com.translator.connector.DuckDbReadOnlyConnector;
@@ -27,6 +28,7 @@ import java.util.UUID;
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public class GovernedExecutionService {
 
     private final ArtifactAccess access;
@@ -56,6 +58,7 @@ public class GovernedExecutionService {
             String connectionId,
             int ttlHours
     ) {
+        access.requireEnabled(ctx, false);
         if (artifact == null || artifact.status() != QueryStatus.READY || artifact.queryText() == null) {
             throw new IllegalArgumentException("Only READY QueryArtifacts can create FetchContracts");
         }

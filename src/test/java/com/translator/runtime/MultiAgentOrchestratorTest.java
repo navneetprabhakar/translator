@@ -1,6 +1,5 @@
 package com.translator.runtime;
 
-import com.translator.analysis.MetricsAnalyserService;
 import com.translator.execution.GovernedExecutionService;
 import com.translator.onboarding.CatalogAuthoringRepository;
 import com.translator.onboarding.CatalogSpecModels.CompiledCatalog;
@@ -129,7 +128,7 @@ class MultiAgentOrchestratorTest {
         FeatureFlagService flags = mock(FeatureFlagService.class);
         QueryExecutionAgent qeAgent = new QueryExecutionAgent(cache, policy, queryGen, execService);
         PlanningAgent planningAgent = new PlanningAgent(cache, policy, router, rag, qeAgent, memoryRepo);
-        RcaAgent rcaAgent = new RcaAgent(flags, new MetricsAnalyserService());
+        RcaAgent rcaAgent = new RcaAgent(flags);
         ResultGenerationAgent resultAgent = new ResultGenerationAgent(cache, router);
 
         MultiAgentOrchestratorService orchestrator = new MultiAgentOrchestratorService(
@@ -201,7 +200,7 @@ class MultiAgentOrchestratorTest {
                 memoryRepo,
                 catalogRepo,
                 mock(PlanningAgent.class),
-                new RcaAgent(flags, new MetricsAnalyserService()),
+                new RcaAgent(flags),
                 new ResultGenerationAgent(cache, router)
         );
 
@@ -209,6 +208,12 @@ class MultiAgentOrchestratorTest {
                 "ws_1", "ten_1", "usr_1", Set.of("ANALYST"),
                 Map.of(), false, PiiTier.MASKED, "req_rca", 1L, Instant.now().plusSeconds(300)
         );
+
+        var denied=new RcaAgent(flags).investigate(ctx,"pg_main","private question",new java.util.ArrayList<>());
+        assertThat(denied.status()).isEqualTo("INCONCLUSIVE");
+        assertThat(denied.queryArtifact()).isNull();
+        assertThat(denied.evidencePreview()).isNull();
+        assertThat(denied.summaryFacts()).isEmpty();
 
         OrchestratorTurnResult result = orchestrator.executeTurn(ctx, null, "pg_main", "Why did revenue drop?", false);
         assertThat(result.routedRole()).isEqualTo(AgentRole.RCA);

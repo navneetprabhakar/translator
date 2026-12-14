@@ -25,6 +25,7 @@ import java.util.UUID;
  * @author navneet.prabhakar
  */
 @Repository
+@AnalyticsEnabled
 public class ConversationMemoryRepository {
 
     private final JdbcClient jdbcClient;

@@ -21,6 +21,7 @@ import java.util.List;
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public class ResultGenerationAgent {
 
     private final AgentConfigCacheService configCache;

@@ -13,6 +13,8 @@ Primary reference: [Generalized system specification](/Users/navneetprabhakar/Do
 
 Remediation patch: [PostgreSQL vertical slice v2.1.1](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md). This patch defines the current delivery order, detailed actions and acceptance gates. Broader P4–P7 requirements remain planned; names of existing classes or tables do not establish completion.
 
+G0 limits the supported release to [PostgreSQL generation and optional inspection](../README.md#postgresql-generation-scope). A fresh workspace starts without connection grants. Only explicitly granted principals can use reviewed and bound sources. Analytical turns, conversation and evidence routes, RCA and MCP remain outside the supported release. A successful artifact conveys no execution rights.
+
 The PostgreSQL G1 milestone covers authorized discovery, offline generation and optional inspection with fixture bindings. The [G1 evidence](POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md#g1-implementation-evidence-13-december-2026) records the tested scope.
 
 G2 covers PostgreSQL generation with reviewed tenant and claim rules, composite joins, bounded filters and optional plan inspection. Only READY responses contain SQL. Missing grants deny access. Requested inspection that times out or is disabled returns INSPECTION_UNAVAILABLE. An invalid plan returns VALIDATION_FAILED. Generation grants no permission to execute.

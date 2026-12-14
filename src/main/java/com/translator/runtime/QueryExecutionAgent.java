@@ -23,6 +23,7 @@ import java.util.List;
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public class QueryExecutionAgent {
 
     private final AgentConfigCacheService configCache;

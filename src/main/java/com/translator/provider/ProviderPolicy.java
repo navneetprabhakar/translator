@@ -3,6 +3,7 @@ package com.translator.provider;
 import com.translator.state.repository.FeatureFlagService;
 import com.translator.state.security.RequestSecurityContext;
 import com.translator.state.security.ScopedTransactionExecutor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -17,7 +18,8 @@ import java.util.UUID;
  * @author navneet.prabhakar
  */
 @Service
-public record ProviderPolicy(JdbcClient jdbc, ScopedTransactionExecutor tx, FeatureFlagService flags, ObjectMapper mapper) {
+public record ProviderPolicy(JdbcClient jdbc, ScopedTransactionExecutor tx, FeatureFlagService flags, ObjectMapper mapper,
+        @Value("${translator.analytics.enabled:false}") boolean analyticsEnabled) {
     public enum Task { INTENT, DESCRIPTION, EMBEDDING, ANALYTICS }
 
     public record Route(String id, int version, String providerId, String provider, String endpoint, String model,
@@ -28,6 +30,7 @@ public record ProviderPolicy(JdbcClient jdbc, ScopedTransactionExecutor tx, Feat
     static AccessDeniedException denied() { return new AccessDeniedException("Provider route unavailable"); }
 
     public Route resolve(RequestSecurityContext ctx, Task task, String id) {
+        if (task==Task.ANALYTICS && !analyticsEnabled) throw denied();
         ctx.assertNotExpired(Instant.now());
         if (!flags.isFeatureEnabled(ctx,"ai." + task.name().toLowerCase(Locale.ROOT))) throw denied();
         var routes = tx.inTenantScope(ctx,true, () -> jdbc.sql("""

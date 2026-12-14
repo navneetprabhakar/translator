@@ -1,5 +1,6 @@
 package com.translator.execution;
 
+import com.translator.runtime.AnalyticsEnabled;
 import com.translator.state.repository.FeatureFlagService;
 import com.translator.state.security.AccessLedger;
 import com.translator.state.security.RequestSecurityContext;
@@ -11,15 +12,20 @@ import org.springframework.stereotype.Component;
  * @author navneet.prabhakar
  */
 @Component
+@AnalyticsEnabled
 public record ArtifactAccess(JdbcClient jdbc, ScopedTransactionExecutor tx, FeatureFlagService flags, AccessLedger ledger) {
+    void requireEnabled(RequestSecurityContext ctx, boolean export) {
+        if (!flags.isFeatureEnabled(ctx, "execution.enabled") || !flags.isFeatureEnabled(ctx, "connector.postgres")
+                || !flags.isFeatureEnabled(ctx, "query.generation")
+                || export && !flags.isFeatureEnabled(ctx, "evidence.export")) {
+            throw new SecurityException("Operation disabled");
+        }
+    }
+
     public void require(RequestSecurityContext ctx, String fetch, String evidence, boolean export) {
         String operation = export ? "EXPORT" : "EXECUTE";
         ledger.decide(ctx, operation, export ? evidence : (fetch == null ? evidence : fetch), () -> {
-            if (!flags.isFeatureEnabled(ctx, "execution.enabled") || !flags.isFeatureEnabled(ctx, "connector.postgres")
-                    || !flags.isFeatureEnabled(ctx, "query.generation")
-                    || export && !flags.isFeatureEnabled(ctx, "evidence.export")) {
-                throw new SecurityException("Operation disabled");
-            }
+            requireEnabled(ctx, export);
             boolean allowed = tx.inTenantScope(ctx, true, () -> jdbc.sql("""
                     SELECT EXISTS (
                         SELECT 1 FROM fetch_contracts f

@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public class MultiAgentOrchestratorService {
 
     private final AgentConfigCacheService configCache;

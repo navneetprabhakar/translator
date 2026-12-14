@@ -4,6 +4,20 @@ Turn a question or a structured request into a parameterized PostgreSQL query. A
 
 The current development target is PostgreSQL. The service uses Java 21, Spring Boot 4.2.0, Spring AI 2.1.0, Spring JDBC and Flyway. The application database stores the catalog, business documents and query history. The destination database supplies warehouse metadata and optional plan inspection.
 
+## PostgreSQL generation scope
+
+The supported configuration keeps `translator.analytics.enabled` and `spring.ai.mcp.server.enabled` off. Leave `MCP_ENABLED` unset. The API generates one parameterized SELECT against one approved connection. Optional inspection uses non-executing EXPLAIN. The server has no default routes for agent turns, SSE, conversations, evidence, exports or MCP. A tenant flag alone cannot activate these features.
+
+| Operation | Supported contract |
+| --- | --- |
+| Projection and measures | Explicit approved fields, masked where required. COUNT including COUNT(*) on the primary source, SUM and AVG on numbers, MIN and MAX on numbers, strings, dates and timestamps. |
+| Filter types | STRING for text, char and varchar. NUMBER for integers, numeric, decimal, real and double precision. BOOLEAN, DATE and TIMESTAMP with ISO values, including an offset for timestamptz. Other native types may be discovered as UNKNOWN and have no typed value conversion. |
+| Predicates | EQ, NEQ, GT, GTE, LT, LTE, IN, IS_NULL and IS_NOT_NULL on PUBLIC fields. At most 512 user parameters. Server policies apply independently. |
+| Relationships | Up to 12 approved INNER or forward LEFT joins with up to eight equality keys per relationship. No estimated or document-only joins. |
+| Grouping and sorting | Group by primary fields or projected dimensions. Sort by output alias or permitted primary field, ASC or DESC. Up to 100 entries in each of select, groupBy and orderBy. The catalog bounds the result limit. |
+
+A reverse LEFT join, cyclic path, unsafe repeated measure or incompatible aggregate produces `UNSUPPORTED`. Missing context, invalid grouping and malformed filter values require clarification. Restricted access yields a denial. Unknown enum values can fail request validation before compilation. Raw SQL, arbitrary expressions, windows, subqueries supplied by users, DML, DDL and execution are outside the request contract. See the [outcome guide](#reading-the-generated-plan) and the [G0 evidence](docs/POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md#g0-evidence-14-december-2026).
+
 ## Try it without an identity provider or model key
 
 Install JDK 21 and Maven, start Docker, and run these commands from the repository root.
@@ -63,7 +77,7 @@ In a second terminal run `curl -fsS http://localhost:8080/actuator/health`. Use 
 | `POSTGRES_ALLOWED_HOSTS` | Comma-separated exact destination hosts. Defaults to `localhost,127.0.0.1`. Remote URLs require `?sslmode=verify-full`. Other driver options are refused. |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Spring starter settings alone do not authorize calls. The governed adapters use the scoped references below. |
 
-**Compose starts infrastructure only.** It does not import a Keycloak realm, seed a workspace, approve catalog entries or provision a warehouse. The quickstart tests above work from an empty checkout. For the HTTP walkthrough, provision a local OIDC user with the claims below. After Flyway has run, seed the disposable Compose database with that user’s subject. This creates a demo workspace, memberships, feature flags, a local read-only role, sample tables and a connection. Use only on a fresh development database.
+**Compose starts infrastructure only.** It does not import a Keycloak realm, seed a workspace, approve catalog entries or provision a warehouse. The quickstart tests above work from an empty checkout. For the HTTP walkthrough, provision a local OIDC user with the claims below. After Flyway has run, seed the disposable Compose database with that user’s subject. This creates a demo workspace, memberships, feature flags, a local read-only role, sample tables and a connection. It creates zero connection grants. Complete the grant, review, publication and binding steps below before compiling. Use only on a fresh development database.
 
 ```bash
 docker compose exec -T postgres psql -U translator_admin -d translator -v ON_ERROR_STOP=1 \
@@ -304,6 +318,6 @@ Require zero skips. Archive `target/g6-OPENAI.json` and `target/g6-ANTHROPIC.jso
 
 ## Scope and references
 
-The default service disables analytical routes and MCP. The optional MCP integration uses the verified JWT context only. Standalone signed context headers are no longer accepted. DuckDB evidence tests, agent orchestration and MCP remain experimental. Graph-backed retrieval and additional production dialects remain planned. Live chat model qualification belongs to G5 and G6. See the [remediation checklist](docs/POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md), [PRD](docs/PRD.md), [architecture](docs/ARCHITECTURE.md) and [Java component blueprint](docs/JAVA_COMPONENT_BLUEPRINT.md).
+The experimental analytical and MCP integrations require separate qualification before enablement. MCP context uses the verified JWT. The contribution calculator is available only as a Java utility. Graph-backed retrieval and additional production dialects remain planned. Live chat model qualification belongs to G5 and G6. See the [remediation checklist](docs/POSTGRESQL_REMEDIATION_PATCH_v2.1.1.md), [PRD](docs/PRD.md), [architecture](docs/ARCHITECTURE.md) and [Java component blueprint](docs/JAVA_COMPONENT_BLUEPRINT.md).
 
 Maintainer — navneet.prabhakar

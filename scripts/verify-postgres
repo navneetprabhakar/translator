@@ -10,6 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 required = {
+    "McpSecurityAndControllerTest", "MultiAgentOrchestratorTest", "PostgresQueryCompilerTest",
     "RlsIsolationIntegrationTest", "P2P3PostgresIntegrationTest", "P5AgentPostgresIntegrationTest",
     "G2PostgresIntegrationTest", "G3CatalogIntegrationTest", "G4KnowledgeIntegrationTest",
     "G5GenerationIntegrationTest", "G6JourneyIntegrationTest",

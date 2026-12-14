@@ -19,6 +19,22 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 class G3CatalogIntegrationTest extends CatalogFixture {
     @Test
+    void analyticsRouteIsUnavailableEvenWhenTenantAiFlagsAreOn() {
+        admin.sql("""
+                INSERT INTO llm_routes(workspace_id,route_id,version,task_kind,provider_id,model_id)
+                VALUES ('ws_1','analysis',1,'ANALYTICS','one','synthetic')
+                """).update();
+        var experimental=new ProviderPolicy(jdbc,tx,policy().flags(),JSON,true);
+        var task=ProviderPolicy.Task.ANALYTICS;
+        var route=experimental.resolve(ctx,task,"analysis");
+        var gateway=new ProviderGateway(policy(),(r,p,i,d) -> {
+            throw new AssertionError("Disabled analytics reached the transport");
+        });
+        assertThatThrownBy(() -> gateway.analytics(ctx,route,new org.springframework.ai.chat.prompt.Prompt("test")))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
     void providerPolicyIsLiveAndOperationsAreBounded() {
         var calls=new java.util.ArrayList<String>();
         var gateway=new ProviderGateway(policy(), (route,prompt,input,timeout) -> {

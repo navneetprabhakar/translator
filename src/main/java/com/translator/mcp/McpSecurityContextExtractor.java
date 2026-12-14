@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
  * @author navneet.prabhakar
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "spring.ai.mcp.server.enabled", havingValue = "true")
 public record McpSecurityContextExtractor(SecurityContextResolver resolver) {
     public RequestSecurityContext requireCurrentContext() {
         return resolver.resolve(SecurityContextHolder.getContext().getAuthentication());

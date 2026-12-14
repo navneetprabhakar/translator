@@ -1,5 +1,6 @@
 package com.translator.execution;
 
+import com.translator.runtime.AnalyticsEnabled;
 import com.translator.ContentHash;
 import com.translator.runtime.AgentContracts.EvidencePreview;
 import com.translator.state.security.RequestSecurityContext;
@@ -27,6 +28,7 @@ import java.util.UUID;
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public class EvidenceStoreService {
 
     private final ArtifactAccess access;
@@ -67,6 +69,7 @@ public class EvidenceStoreService {
             List<Map<String, Object>> rows,
             boolean truncated
     ) {
+        access.require(ctx, fetchRef, null, false);
         String evidenceId = "evd_" + UUID.randomUUID();
         String completeness = truncated ? "PARTIAL" : "COMPLETE";
         String truncationCause = truncated ? "RESULT_CAP_REACHED" : null;

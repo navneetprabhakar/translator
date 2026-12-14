@@ -87,11 +87,11 @@ A gate passes only with recorded test evidence, all mandatory cases passing and 
 
 ### Implementation checklist
 
-- [ ] R0.1 Record supported PostgreSQL operations/types and explicit unsupported outcomes; keep generation independent from execution/evidence/RCA.
-- [ ] R0.2 Add server capability gates for incomplete execution, evidence reads/exports and RCA across REST, MCP and internal dispatch. For this slice disable the existing multi-agent turns/SSE, conversation/evidence routes and MCP server profile by default, including calculator tools; keep core REST generation. Verify direct service execution/RCA gates too. Conditional registration or pre-dispatch denial must occur before side effects; do not rely on UI hiding or prompts. Full egress/MCP repair is not a G0 prerequisite.
-- [ ] R0.3 Add regression fixtures for LEFT JOIN null preservation, reverse fan-out, invalid grouping, row claims, destination selection and containment of the unsafe egress path; defer internal egress repair tests to E1.
+- [x] R0.1 Record supported PostgreSQL operations/types and explicit unsupported outcomes; keep generation independent from execution/evidence/RCA.
+- [x] R0.2 Add server capability gates for incomplete execution, evidence reads/exports and RCA across REST, MCP and internal dispatch. For this slice disable the existing multi-agent turns/SSE, conversation/evidence routes and MCP server profile by default, including calculator tools; keep core REST generation. Verify direct service execution/RCA gates too. Conditional registration or pre-dispatch denial must occur before side effects; do not rely on UI hiding or prompts. Full egress/MCP repair is not a G0 prerequisite.
+- [x] R0.3 Add regression fixtures for LEFT JOIN null preservation, reverse fan-out, invalid grouping, row claims, destination selection and containment of the unsafe egress path; defer internal egress repair tests to E1.
 - [x] R0.4 Add a required integration profile/CI command that fails on missing infrastructure or skipped mandatory suites; preserve optional local unit-only feedback.
-- [ ] R0.5 Define reproducible local bootstrap for identities, tenants, grants, feature definitions, destination credentials and catalog fixtures. Seed no permissive customer grants by accident.
+- [x] R0.5 Define reproducible local bootstrap for identities, tenants, grants, feature definitions, destination credentials and catalog fixtures. Seed no permissive customer grants by accident.
 
 ### G0 acceptance
 
@@ -99,6 +99,20 @@ A gate passes only with recorded test evidence, all mandatory cases passing and 
 2. Direct REST/MCP attempts cannot activate gated execution/evidence/RCA.
 3. Record reproducible failures for the audited defects and assign their owning gates. Do not require those failures to pass to close G0; no expected-failure exemption survives into G6.
 4. Required integration verification fails if Docker/PostgreSQL prerequisites are absent. Documentation distinguishes optional developer checks from the release command.
+
+### G0 evidence, 14 December 2026
+
+The [supported operations and types](../README.md#postgresql-generation-scope) define the generator boundary. The [fresh bootstrap](../README.md#required-postgresql-verification) provisions scoped identities, two destination readers, features and an empty grant set. The signed journey grants only the named objects and logical sources, reviews and binds them, then compiles a READY artifact without inspection or model use.
+
+| Original failure or risk | Regression and owning gate |
+| --- | --- |
+| Wrong destination or implicit fallback | G1 P2P3PostgresIntegrationTest verifies selected warehouse, tightening and rotation. |
+| LEFT JOIN drops unmatched rows or row claims leak through OR | G2 G2PostgresIntegrationTest checks native results with nullable composite keys and scoped disjunctions. |
+| Reversed fan-out duplicates measures or grouping misses projected dimensions | G2 PostgresQueryCompilerTest rejects unsafe reverse paths and invalid groups before rendering. |
+| Unreviewed packets could escape through agent or evidence paths | G0 G6JourneyIntegrationTest checks absent dispatch beans, signed HTTP 404 responses for agent, SSE, history, evidence and MCP, and zero analytical side effects. E1 still owns egress repair. |
+| Direct calls before capability checks | G0 P5AgentPostgresIntegrationTest exercises disabled fetch, execution, storage, read and export. MultiAgentOrchestratorTest checks disabled RCA without evidence or artifact. G3CatalogIntegrationTest rejects a valid analytics route before transport. |
+
+The [required verifier](../scripts/verify-postgres) exited with status 1 when Docker was stopped. With Docker running, 74 tests passed with zero failures, errors or skips. Replay matched 40 supported queries and 20 adverse outcomes. The default runtime is qualified for containment only. Experimental integrations remain outside release scope until their extension gates pass.
 
 ## 5. R1 — Resolve authorized destinations
 
@@ -293,7 +307,7 @@ The clean Java 21 suite passed 73 tests with zero skips, including native Postgr
 
 Corpus SHA-256 `aba9c2cf17125dd7ec6f668d730994fb1ed2f258bc638cc1334ec96d7f74dac5`. The deterministic transport used `replay-v1` on `INTENT@1` with `intent-v3`, LEXICAL_ONLY and PostgreSQL EXPLAIN. Maximum observed ask latency was 88 ms. The 1,020 simulated tokens incurred no provider cost. The test runner checks both data distributions against expected rows and verifies citations for business terms. It records the artifacts, manifests and per-case timings in `target/g6-replay.json`.
 
-**Release remains open.** R6.4 needs independent steward review of the questions, proposed interpretations and expected outcomes. The reserved partition was exercised with fixed proposals. It supplies no evidence of model generalization. Live G5 qualification and scored G6 runs need authorized OpenAI and Anthropic credentials. Confirm earlier open G0 items before release.
+**Release remains open.** R6.4 needs independent steward review of the questions, proposed interpretations and expected outcomes. The reserved partition was exercised with fixed proposals. It supplies no evidence of model generalization. Live G5 qualification and scored G6 runs need authorized OpenAI and Anthropic credentials.
 
 ### G6 release decision
 

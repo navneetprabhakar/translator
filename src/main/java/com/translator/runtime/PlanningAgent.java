@@ -34,6 +34,7 @@ import java.util.UUID;
  * @author navneet.prabhakar
  */
 @Service
+@AnalyticsEnabled
 public class PlanningAgent {
 
     private final AgentConfigCacheService configCache;

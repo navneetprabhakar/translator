@@ -134,7 +134,7 @@ abstract class CatalogFixture {
     }
 
     static ProviderPolicy policy() {
-        return new ProviderPolicy(jdbc,tx,new FeatureFlagService(jdbc,tx),JSON);
+        return new ProviderPolicy(jdbc,tx,new FeatureFlagService(jdbc,tx),JSON,false);
     }
 
     static ProviderGateway.Reply textReply(String text) {
